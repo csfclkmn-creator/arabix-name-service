@@ -6,8 +6,8 @@ import {Test} from "forge-std/Test.sol";
 import {ArabixRoles} from "../src/ArabixRoles.sol";
 import {IArabixRoles} from "../src/interfaces/IArabixRoles.sol";
 
-/// @notice The role record on its own: who may be granted, who may grant, and what the two roles
-///         answer. Contract-level enforcement is covered in ArabixGovernance.t.sol.
+/// @notice The role record on its own: who may be granted the treasury role, who may grant it, and
+///         what it answers. Contract-level enforcement is covered in ArabixGovernance.t.sol.
 contract ArabixRolesTest is Test {
     ArabixRoles internal roles;
 
@@ -16,8 +16,6 @@ contract ArabixRolesTest is Test {
     address internal bob;
     address internal carol;
 
-    event OperatorGranted(address indexed account, address indexed grantedBy);
-    event OperatorRevoked(address indexed account, address indexed revokedBy);
     event TreasurerGranted(address indexed account, address indexed grantedBy);
     event TreasurerRevoked(address indexed account, address indexed revokedBy);
 
@@ -37,75 +35,49 @@ contract ArabixRolesTest is Test {
     }
 
     function testFreshRolesAreEmpty() public view {
-        assertFalse(roles.isOperator(alice));
         assertFalse(roles.isTreasurer(alice));
-        assertEq(roles.operatorCount(), 0);
         assertEq(roles.treasurerCount(), 0);
     }
 
-    function testGrantOperatorEmitsAndAnswers() public {
+    function testGrantTreasurerEmitsAndAnswers() public {
         vm.expectEmit(true, true, false, false, address(roles));
-        emit OperatorGranted(alice, admin);
+        emit TreasurerGranted(alice, admin);
 
-        roles.grantOperator(alice);
-
-        assertTrue(roles.isOperator(alice));
-        assertFalse(roles.isTreasurer(alice));
-        assertEq(roles.operatorCount(), 1);
-        assertEq(roles.operatorAt(0), alice);
-        assertEq(roles.operators().length, 1);
-    }
-
-    function testGrantTreasurerDoesNotImplyOperator() public {
-        roles.grantTreasurer(bob);
-
-        (bool operator_, bool treasurer_) = roles.rolesOf(bob);
-        assertFalse(operator_);
-        assertTrue(treasurer_);
-        assertFalse(roles.isOperator(bob));
-    }
-
-    function testOneAccountCanHoldBothRoles() public {
-        roles.grantOperator(alice);
         roles.grantTreasurer(alice);
 
-        (bool operator_, bool treasurer_) = roles.rolesOf(alice);
-        assertTrue(operator_);
-        assertTrue(treasurer_);
-        assertEq(roles.operatorCount(), 1);
+        assertTrue(roles.isTreasurer(alice));
         assertEq(roles.treasurerCount(), 1);
+        assertEq(roles.treasurerAt(0), alice);
+        assertEq(roles.treasurers().length, 1);
     }
 
-    function testGrantIsIdempotentProof() public {
-        roles.grantOperator(alice);
-        vm.expectRevert(abi.encodeWithSelector(ArabixRoles.AlreadyOperator.selector, alice));
-        roles.grantOperator(alice);
+    function testGrantIsNotSilentlyRepeated() public {
+        roles.grantTreasurer(alice);
+        vm.expectRevert(abi.encodeWithSelector(ArabixRoles.AlreadyTreasurer.selector, alice));
+        roles.grantTreasurer(alice);
     }
 
     function testRevokeRemovesAndKeepsTheRest() public {
-        roles.grantOperator(alice);
-        roles.grantOperator(bob);
-        roles.grantOperator(carol);
+        roles.grantTreasurer(alice);
+        roles.grantTreasurer(bob);
+        roles.grantTreasurer(carol);
 
         vm.expectEmit(true, true, false, false, address(roles));
-        emit OperatorRevoked(bob, admin);
-        roles.revokeOperator(bob);
+        emit TreasurerRevoked(bob, admin);
+        roles.revokeTreasurer(bob);
 
-        assertFalse(roles.isOperator(bob));
-        assertEq(roles.operatorCount(), 2);
-        assertTrue(roles.isOperator(alice));
-        assertTrue(roles.isOperator(carol));
+        assertFalse(roles.isTreasurer(bob));
+        assertEq(roles.treasurerCount(), 2);
+        assertTrue(roles.isTreasurer(alice));
+        assertTrue(roles.isTreasurer(carol));
 
-        // Swap-and-pop keeps every remaining holder findable.
-        address[] memory remaining = roles.operators();
+        address[] memory remaining = roles.treasurers();
         assertEq(remaining.length, 2);
         assertTrue(remaining[0] == alice || remaining[1] == alice);
         assertTrue(remaining[0] == carol || remaining[1] == carol);
     }
 
     function testRevokingAnUnknownHolderReverts() public {
-        vm.expectRevert(abi.encodeWithSelector(ArabixRoles.NotOperatorHolder.selector, alice));
-        roles.revokeOperator(alice);
         vm.expectRevert(abi.encodeWithSelector(ArabixRoles.NotTreasurerHolder.selector, alice));
         roles.revokeTreasurer(alice);
     }
@@ -113,50 +85,42 @@ contract ArabixRolesTest is Test {
     function testOnlyOwnerCanGrant() public {
         vm.prank(alice);
         vm.expectRevert();
-        roles.grantOperator(alice);
+        roles.grantTreasurer(alice);
     }
 
-    function testOperatorCannotGrantItselfMorePower() public {
-        roles.grantOperator(alice);
-
-        vm.prank(alice);
-        vm.expectRevert();
+    function testAHolderCannotGrantItselfOrOthers() public {
         roles.grantTreasurer(alice);
 
         vm.prank(alice);
         vm.expectRevert();
-        roles.grantOperator(bob);
+        roles.grantTreasurer(bob);
 
-        assertFalse(roles.isTreasurer(alice));
-        assertFalse(roles.isOperator(bob));
+        assertFalse(roles.isTreasurer(bob));
     }
 
     function testZeroAddressIsRejected() public {
-        vm.expectRevert(ArabixRoles.ZeroAddress.selector);
-        roles.grantOperator(address(0));
         vm.expectRevert(ArabixRoles.ZeroAddress.selector);
         roles.grantTreasurer(address(0));
     }
 
     function testHolderCountIsBounded() public {
         for (uint256 index = 0; index < roles.MAX_ROLE_HOLDERS(); index++) {
-            roles.grantOperator(address(uint160(0x1000 + index)));
+            roles.grantTreasurer(address(uint160(0x1000 + index)));
         }
         vm.expectRevert(abi.encodeWithSelector(ArabixRoles.TooManyHolders.selector, roles.MAX_ROLE_HOLDERS()));
-        roles.grantOperator(makeAddr("one-too-many"));
+        roles.grantTreasurer(makeAddr("one-too-many"));
     }
 
     function testRoleAnswersMatchTheInterfaceTheProtocolReads() public {
-        roles.grantOperator(alice);
+        roles.grantTreasurer(alice);
         IArabixRoles reader = IArabixRoles(address(roles));
 
-        assertTrue(reader.isOperator(alice));
-        assertFalse(reader.isTreasurer(alice));
+        assertTrue(reader.isTreasurer(alice));
+        assertFalse(reader.isTreasurer(bob));
     }
 
     function testOwnershipIsTwoStep() public {
         roles.transferOwnership(alice);
-        // The transfer is only offered until the new owner accepts.
         assertEq(roles.owner(), admin);
         assertEq(roles.pendingOwner(), alice);
 

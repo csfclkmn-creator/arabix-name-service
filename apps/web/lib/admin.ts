@@ -98,6 +98,13 @@ export interface NameSummary {
   readonly active: number;
   readonly grace: number;
   readonly reclaimable: number;
+  /**
+   * Past its expiry date, whether or not it is still inside the grace window: grace plus
+   * reclaimable. This is the ordinary meaning of "expired". The registry's own `expired()` is
+   * narrower — it means past expiry *and* past grace — so both numbers are shown separately and
+   * this one names its definition.
+   */
+  readonly expired: number;
   readonly expiringSoon: number;
 }
 
@@ -126,7 +133,7 @@ export function summarizeNames(
     }
   }
 
-  return { total: names.length, active, grace, reclaimable, expiringSoon };
+  return { total: names.length, active, grace, reclaimable, expired: grace + reclaimable, expiringSoon };
 }
 
 export interface RenewalSummary {
@@ -307,16 +314,14 @@ export function reconcile(
 }
 
 /** Which administrative identity a wallet has, if any. */
-export type AdminIdentity = "operator" | "treasurer" | "governance" | "none";
+export type AdminIdentity = "treasurer" | "governance" | "none";
 
 export interface RoleAnswers {
-  readonly operator: boolean;
   readonly treasurer: boolean;
   readonly multisigOwner: boolean;
 }
 
 export function classifyAdminIdentity(roles: RoleAnswers): AdminIdentity {
-  if (roles.operator) return "operator";
   if (roles.treasurer) return "treasurer";
   if (roles.multisigOwner) return "governance";
   return "none";
@@ -400,36 +405,36 @@ export const ADMIN_POWERS: readonly AdminPower[] = [
   {
     contract: "ArabixRegistry",
     fn: "setGracePeriod",
-    holder: "operator",
-    bound: "٣٦٥ يومًا كحد أقصى",
+    holder: "owner",
+    bound: "٣٦٥ يومًا كحد أقصى، بعد مهلة الـ timelock",
     effect: "مدة بقاء الاسم المنتهي قابلًا للتجديد قبل استعادته",
   },
   {
     contract: "ArabixRegistry",
     fn: "setMinLabelLength",
-    holder: "operator",
-    bound: "من ٣ إلى ٦٣ حرفًا، ولا ينزل تحت حد التطبيع",
+    holder: "owner",
+    bound: "من ٣ إلى ٦٣ حرفًا، ولا ينزل تحت حد التطبيع، بعد مهلة الـ timelock",
     effect: "أقصر اسم يُقبل في التسجيل الجديد",
   },
   {
     contract: "ArabixPriceOracle",
     fn: "setTierPrices / setLengthPrice",
-    holder: "operator",
-    bound: "أي مبلغ بالـ wei، لطول واحد أو للشرائح الثلاث",
+    holder: "owner",
+    bound: "أي مبلغ بالـ wei، لطول واحد أو للشرائح الثلاث، بعد مهلة الـ timelock",
     effect: "سعر السنة بالعملة الأصلية",
   },
   {
     contract: "ArabixUSDPriceOracle",
     fn: "setTierPrices / setLengthPrice",
-    holder: "operator",
-    bound: "أي مبلغ بوحدات الرمز الأساسية",
+    holder: "owner",
+    bound: "أي مبلغ بوحدات الرمز الأساسية، بعد مهلة الـ timelock",
     effect: "سعر السنة بالـ USDC",
   },
   {
     contract: "ArabixMarketplace",
     fn: "setFeeBps",
-    holder: "operator",
-    bound: "١٠٠٠ نقطة أساس كحد أقصى، ولا ترفع عمولة عرض قائم",
+    holder: "owner",
+    bound: "١٠٠٠ نقطة أساس كحد أقصى، ولا ترفع عمولة عرض قائم، بعد مهلة الـ timelock",
     effect: "عمولة السوق على العروض الجديدة",
   },
   {
@@ -488,6 +493,7 @@ export const ADMIN_POWERS: readonly AdminPower[] = [
  * powers is the part a reviewer has to be able to check.
  */
 export const ADMIN_LIMITS: readonly string[] = [
+  "لا يوجد دور مفوَّض يغيّر سياسة البروتوكول: فترة السماح وطول الاسم والأسعار والعمولة كلها بيد المالك خلف مهلة الـ timelock، فلا تغيير سعري في معاملة واحدة.",
   "لا توجد دالة في أي عقد تنقل اسمًا خارج محفظة مالكه، ولا دالة تسمح لأي مسؤول باختيار مالك جديد.",
   "عقد الـ NFT يسك ويدمّر بأمر السجل فقط، والسجل لا يدمّر إلا عند إعادة تسجيل اسم تجاوز تاريخ انتهائه وفترة السماح.",
   "لا يستطيع أي دور تغيير من يسك، ولا إلى أين تذهب الرسوم، ولا أي رمز يُقبل؛ هذه تبقى بيد المالك خلف الـ timelock.",

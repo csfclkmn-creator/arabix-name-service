@@ -139,10 +139,21 @@ export default function AdminOverviewPage() {
                   <Stat label="نشطة" value={summary.active.toString()} hint="قبل تاريخ الانتهاء" />
                 </div>
                 <div className="card card-tight">
+                  <Stat
+                    label="منتهية (فترة السماح + قابلة للاستعادة)"
+                    value={summary.expired.toString()}
+                    hint="تجاوزت تاريخ الانتهاء"
+                  />
+                </div>
+                <div className="card card-tight">
                   <Stat label="في فترة السماح" value={summary.grace.toString()} hint="منتهية ويمكن تجديدها" />
                 </div>
                 <div className="card card-tight">
-                  <Stat label="قابلة للاستعادة" value={summary.reclaimable.toString()} hint="بعد انتهاء + فترة السماح" />
+                  <Stat
+                    label="قابلة للاستعادة"
+                    value={summary.reclaimable.toString()}
+                    hint="بعد انتهاء + فترة السماح (وهذا معنى expired في العقد)"
+                  />
                 </div>
                 <div className="card card-tight">
                   <Stat label="تنتهي خلال ٣٠ يومًا" value={summary.expiringSoon.toString()} />

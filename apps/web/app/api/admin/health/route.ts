@@ -45,7 +45,6 @@ function forbidden(detail: string) {
 }
 
 interface RoleAnswers {
-  readonly operator: boolean;
   readonly treasurer: boolean;
   readonly multisigOwner: boolean;
 }
@@ -57,10 +56,10 @@ async function readRoles(address: `0x${string}`): Promise<RoleAnswers | null> {
 
   const client = createPublicClient({ transport: http(process.env.NEXT_PUBLIC_RPC_URL ?? "https://sepolia.base.org") });
 
-  const [operator, treasurer] = await client.readContract({
+  const treasurer = await client.readContract({
     address: deployment.roles,
     abi: rolesAbi,
-    functionName: "rolesOf",
+    functionName: "isTreasurer",
     args: [address],
   });
 
@@ -71,7 +70,7 @@ async function readRoles(address: `0x${string}`): Promise<RoleAnswers | null> {
           .readContract({ address: deployment.multisig, abi: multisigAbi, functionName: "isOwner", args: [address] })
           .catch(() => false);
 
-  return { operator, treasurer, multisigOwner };
+  return { treasurer, multisigOwner };
 }
 
 interface HealthPayload {
@@ -180,7 +179,7 @@ export async function POST(request: Request) {
 
   const roles = await readRoles(parsed.address);
   if (roles === null) return unauthorized("This deployment cannot resolve roles.");
-  if (!roles.operator && !roles.treasurer && !roles.multisigOwner) {
+  if (!roles.treasurer && !roles.multisigOwner) {
     return forbidden("That address holds no administrative role and is not a multisig owner.");
   }
 

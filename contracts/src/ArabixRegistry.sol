@@ -8,7 +8,6 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {IArabixNFT} from "./interfaces/IArabixNFT.sol";
 import {IArabixRegistry} from "./interfaces/IArabixRegistry.sol";
 import {IArabixResolver} from "./interfaces/IArabixResolver.sol";
-import {IArabixRoles} from "./interfaces/IArabixRoles.sol";
 import {NameUtils} from "./libraries/NameUtils.sol";
 
 /// @title Arabix Registry
@@ -48,13 +47,6 @@ contract ArabixRegistry is Ownable2Step, ReentrancyGuard, IArabixRegistry {
     /// @notice Minimum accepted label length. Never below the normalization floor of 3.
     uint256 public minLabelLength = NameUtils.MIN_LABEL_LENGTH;
 
-    /// @notice Delegated operational role set, or zero when no delegation is configured.
-    /// @dev Honoured by `setGracePeriod` and `setMinLabelLength` only. Changing who may mint
-    ///      (`setRegistrar`), which resolver is canonical (`setResolverContract`) and this
-    ///      pointer itself stay owner-gated, because those decide who can create or destroy a
-    ///      name and where its records live.
-    IArabixRoles public roles;
-
     mapping(uint256 tokenId => Record) private _records;
     mapping(uint256 tokenId => string) private _labels;
 
@@ -69,7 +61,6 @@ contract ArabixRegistry is Ownable2Step, ReentrancyGuard, IArabixRegistry {
     error InvalidGracePeriod(uint64 gracePeriod);
     error InvalidMinLabelLength(uint256 minLabelLength);
     error TermOverflow();
-    error NotOperator(address caller);
 
     constructor(IArabixNFT nft_, address initialOwner) Ownable(initialOwner) {
         if (address(nft_) == address(0)) revert ZeroAddress();
@@ -231,13 +222,6 @@ contract ArabixRegistry is Ownable2Step, ReentrancyGuard, IArabixRegistry {
     // Admin
     // ---------------------------------------------------------------------
 
-    /// @notice Point the registry at the role set that may make operational changes.
-    /// @dev Owner-gated: repointing it is how a deployment turns delegation on or off.
-    function setRoles(IArabixRoles newRoles) external onlyOwner {
-        emit RolesChanged(address(roles), address(newRoles));
-        roles = newRoles;
-    }
-
     /// @notice Set the registrar allowed to create and extend records.
     function setRegistrar(address newRegistrar) external onlyOwner {
         if (newRegistrar == address(0)) revert ZeroAddress();
@@ -252,14 +236,14 @@ contract ArabixRegistry is Ownable2Step, ReentrancyGuard, IArabixRegistry {
     }
 
     /// @notice Set the grace window. Bounded to one year.
-    function setGracePeriod(uint64 newGracePeriod) external onlyOwnerOrOperator {
+    function setGracePeriod(uint64 newGracePeriod) external onlyOwner {
         if (newGracePeriod > MAX_GRACE_PERIOD) revert InvalidGracePeriod(newGracePeriod);
         emit GracePeriodChanged(gracePeriod, newGracePeriod);
         gracePeriod = newGracePeriod;
     }
 
     /// @notice Set the minimum label length. Bounded by the normalization floor and the byte cap.
-    function setMinLabelLength(uint256 newMinLabelLength) external onlyOwnerOrOperator {
+    function setMinLabelLength(uint256 newMinLabelLength) external onlyOwner {
         if (newMinLabelLength < NameUtils.MIN_LABEL_LENGTH || newMinLabelLength > MAX_LABEL_LENGTH) {
             revert InvalidMinLabelLength(newMinLabelLength);
         }
@@ -292,18 +276,5 @@ contract ArabixRegistry is Ownable2Step, ReentrancyGuard, IArabixRegistry {
         address resolver = resolverContract;
         if (resolver == address(0)) return;
         IArabixResolver(resolver).clear(bytes32(tokenId));
-    }
-
-    /// @dev The owner always keeps the power; the operator role only adds callers. A role can
-    ///      never widen what a function does, only who may call it.
-    modifier onlyOwnerOrOperator() {
-        if (!_isOwnerOrOperator(msg.sender)) revert NotOperator(msg.sender);
-        _;
-    }
-
-    function _isOwnerOrOperator(address account) private view returns (bool) {
-        if (account == owner()) return true;
-        address roleSet = address(roles);
-        return roleSet != address(0) && IArabixRoles(roleSet).isOperator(account);
     }
 }

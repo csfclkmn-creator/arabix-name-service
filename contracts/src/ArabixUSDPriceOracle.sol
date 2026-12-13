@@ -4,7 +4,6 @@ pragma solidity 0.8.24;
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 
-import {IArabixRoles} from "./interfaces/IArabixRoles.sol";
 import {IArabixTokenPricing} from "./interfaces/IArabixTokenPricing.sol";
 import {NameUtils} from "./libraries/NameUtils.sol";
 
@@ -39,14 +38,10 @@ contract ArabixUSDPriceOracle is IArabixTokenPricing, Ownable2Step {
     /// @notice Per-length override in base units per year; zero means "use the tier price".
     mapping(uint256 length => uint256 pricePerYear) public lengthPrice;
 
-    /// @notice Delegated operational role set, or zero when no delegation is configured.
-    IArabixRoles public roles;
-
     error InvalidTerm(uint64 termYears);
     error InvalidLength(uint256 length);
     error NonCanonicalLabel();
     error PriceOverflow();
-    error NotOperator(address caller);
     error InvalidDecimals(uint8 decimals);
 
     event RolesChanged(address indexed previousRoles, address indexed newRoles);
@@ -71,16 +66,10 @@ contract ArabixUSDPriceOracle is IArabixTokenPricing, Ownable2Step {
         emit TierPricesUpdated(price3Chars_, price4Chars_, price5Chars_, price6PlusChars_);
     }
 
-    /// @notice Point the oracle at the role set that may change prices.
-    function setRoles(IArabixRoles newRoles) external onlyOwner {
-        emit RolesChanged(address(roles), address(newRoles));
-        roles = newRoles;
-    }
-
     /// @notice Replace all four tier prices, in base units per year.
     function setTierPrices(uint256 price3Chars_, uint256 price4Chars_, uint256 price5Chars_, uint256 price6PlusChars_)
         external
-        onlyOwnerOrOperator
+        onlyOwner
     {
         price3Chars = price3Chars_;
         price4Chars = price4Chars_;
@@ -90,7 +79,7 @@ contract ArabixUSDPriceOracle is IArabixTokenPricing, Ownable2Step {
     }
 
     /// @notice Set or clear (pricePerYear = 0) a per-length override.
-    function setLengthPrice(uint256 length, uint256 pricePerYear) external onlyOwnerOrOperator {
+    function setLengthPrice(uint256 length, uint256 pricePerYear) external onlyOwner {
         if (length < MIN_LABEL_LENGTH || length > MAX_LABEL_LENGTH) revert InvalidLength(length);
         lengthPrice[length] = pricePerYear;
         emit LengthPriceUpdated(length, pricePerYear);
@@ -136,16 +125,5 @@ contract ArabixUSDPriceOracle is IArabixTokenPricing, Ownable2Step {
         if (length == 4) return price4Chars;
         if (length == 5) return price5Chars;
         return price6PlusChars;
-    }
-    /// @dev The owner always keeps the power; the operator role only adds callers.
-    modifier onlyOwnerOrOperator() {
-        if (!_isOwnerOrOperator(msg.sender)) revert NotOperator(msg.sender);
-        _;
-    }
-
-    function _isOwnerOrOperator(address account) private view returns (bool) {
-        if (account == owner()) return true;
-        address roleSet = address(roles);
-        return roleSet != address(0) && IArabixRoles(roleSet).isOperator(account);
     }
 }

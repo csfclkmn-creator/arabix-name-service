@@ -128,10 +128,10 @@ export function useAdminIdentity(address: Address | undefined) {
     ["admin-identity", rolesAddress ?? ZERO, multisig ?? ZERO, address ?? "none"],
     rolesAddress !== null && address !== undefined,
     async (client) => {
-      const [operator, treasurer] = await client.readContract({
+      const treasurer = await client.readContract({
         address: rolesAddress!,
         abi: rolesAbi,
-        functionName: "rolesOf",
+        functionName: "isTreasurer",
         args: [address!],
       });
 
@@ -142,7 +142,7 @@ export function useAdminIdentity(address: Address | undefined) {
               .readContract({ address: multisig, abi: multisigAbi, functionName: "isOwner", args: [address!] })
               .catch(() => false);
 
-      const roles: RoleAnswers = { operator, treasurer, multisigOwner };
+      const roles: RoleAnswers = { treasurer, multisigOwner };
       return { roles, identity: classifyAdminIdentity(roles) };
     },
     15_000,
@@ -151,7 +151,7 @@ export function useAdminIdentity(address: Address | undefined) {
   return {
     ...query,
     identity: (query.data?.identity ?? "none") as AdminIdentity,
-    roles: query.data?.roles ?? ({ operator: false, treasurer: false, multisigOwner: false } as RoleAnswers),
+    roles: query.data?.roles ?? ({ treasurer: false, multisigOwner: false } as RoleAnswers),
     address,
   };
 }
@@ -451,7 +451,6 @@ export function useTreasuryState() {
 }
 
 export interface GovernanceState {
-  readonly operators: readonly Address[];
   readonly treasurers: readonly Address[];
   readonly roleOwner: Address | null;
   readonly minDelay: bigint;
@@ -476,8 +475,7 @@ export function useGovernance() {
     ["admin-governance", rolesAddress ?? ZERO, timelock ?? ZERO, multisig ?? ZERO],
     rolesAddress !== null && timelock !== null,
     async (client): Promise<GovernanceState> => {
-      const [operators, treasurers, roleOwner, minDelay] = await Promise.all([
-        client.readContract({ address: rolesAddress!, abi: rolesAbi, functionName: "operators" }),
+      const [treasurers, roleOwner, minDelay] = await Promise.all([
         client.readContract({ address: rolesAddress!, abi: rolesAbi, functionName: "treasurers" }),
         client
           .readContract({ address: rolesAddress!, abi: rolesAbi, functionName: "owner" })
@@ -582,7 +580,6 @@ export function useGovernance() {
       operations.sort((a, b) => (a.scheduledAt === b.scheduledAt ? 0 : a.scheduledAt < b.scheduledAt ? 1 : -1));
 
       return {
-        operators: [...operators],
         treasurers: [...treasurers],
         roleOwner: roleOwner === ZERO ? null : roleOwner,
         minDelay,

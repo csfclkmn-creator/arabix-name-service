@@ -128,12 +128,9 @@ contract Deploy is Script {
         deployed.tokenTreasury.setCollector(address(deployed.marketplace), true);
         deployed.marketplace.setFeeBps(config.marketplaceFeeBps);
 
-        // Delegation pointers. A deployment that wants no delegation simply never grants a role.
-        deployed.registry.setRoles(IArabixRoles(address(deployed.roles)));
+        // Delegation pointers. Only the two treasuries honour a role; every policy setter is
+        // owner-gated, so a policy change is a timelocked operation rather than a delegated call.
         deployed.treasury.setRoles(IArabixRoles(address(deployed.roles)));
         deployed.tokenTreasury.setRoles(IArabixRoles(address(deployed.roles)));
-        deployed.oracle.setRoles(IArabixRoles(address(deployed.roles)));
-        deployed.usdOracle.setRoles(IArabixRoles(address(deployed.roles)));
-        deployed.marketplace.setRoles(IArabixRoles(address(deployed.roles)));
     }
 }

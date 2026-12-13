@@ -14,17 +14,11 @@ import { parseAbi, parseAbiItem } from "viem";
 
 /** ArabixRoles: who holds the two delegated roles, and who changed that. */
 export const rolesAbi = parseAbi([
-  "function isOperator(address account) view returns (bool)",
   "function isTreasurer(address account) view returns (bool)",
-  "function rolesOf(address account) view returns (bool operator_, bool treasurer_)",
-  "function operators() view returns (address[])",
   "function treasurers() view returns (address[])",
-  "function operatorCount() view returns (uint256)",
   "function treasurerCount() view returns (uint256)",
   "function MAX_ROLE_HOLDERS() view returns (uint256)",
   "function owner() view returns (address)",
-  "event OperatorGranted(address indexed account, address indexed grantedBy)",
-  "event OperatorRevoked(address indexed account, address indexed revokedBy)",
   "event TreasurerGranted(address indexed account, address indexed grantedBy)",
   "event TreasurerRevoked(address indexed account, address indexed revokedBy)",
 ]);

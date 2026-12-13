@@ -306,11 +306,10 @@ contract ArabixMarketplaceTest is ArabixTestBase {
         assertEq(tokenTreasury.balanceOf(address(usdc)) - feeBaseline, 0, "no fee means the seller gets everything");
     }
 
-    function testFeeChangeNeedsTheOwnerOrTheOperatorRole() public {
-        // No role set on this deployment, so only the owner may change the fee, and the revert
-        // names the missing operator permission rather than a generic ownership error.
+    function testFeeChangeIsOwnerOnly() public {
+        // The fee is a policy setting: it is owner-gated, which in production means the timelock.
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(ArabixMarketplace.NotOperator.selector, alice));
+        vm.expectRevert();
         marketplace.setFeeBps(100);
     }
 

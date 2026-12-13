@@ -90,13 +90,14 @@ contract ArabixUSDPriceOracleTest is Test {
         oracle.price("abc", 11);
     }
 
-    function testSettersNeedTheOwnerOrTheOperatorRole() public {
+    function testSettersAreOwnerOnly() public {
+        // Prices are policy: owner-gated, which in production means the timelock.
         vm.startPrank(alice);
 
-        vm.expectRevert(abi.encodeWithSelector(ArabixUSDPriceOracle.NotOperator.selector, alice));
+        vm.expectRevert();
         oracle.setTierPrices(1, 1, 1, 1);
 
-        vm.expectRevert(abi.encodeWithSelector(ArabixUSDPriceOracle.NotOperator.selector, alice));
+        vm.expectRevert();
         oracle.setLengthPrice(7, 1);
 
         vm.stopPrank();

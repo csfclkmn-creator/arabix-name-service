@@ -286,18 +286,13 @@ async function main() {
   queue(nft.address, nft.abi, "setRegistry", [registry.address]);
   queue(registry.address, registry.abi, "setRegistrar", [registrar.address]);
   queue(registry.address, registry.abi, "setResolverContract", [resolver.address]);
-  queue(registry.address, registry.abi, "setRoles", [roles.address]);
   queue(registrar.address, registrar.abi, "setTokenRail", [usdc.address, usdOracle.address, tokenTreasury.address]);
   queue(tokenTreasury.address, tokenTreasury.abi, "setTokenAllowed", [usdc.address, true]);
   queue(tokenTreasury.address, tokenTreasury.abi, "setCollector", [registrar.address, true]);
   queue(tokenTreasury.address, tokenTreasury.abi, "setCollector", [marketplace.address, true]);
   queue(tokenTreasury.address, tokenTreasury.abi, "setRoles", [roles.address]);
   queue(treasury.address, treasury.abi, "setRoles", [roles.address]);
-  queue(oracle.address, oracle.abi, "setRoles", [roles.address]);
-  queue(usdOracle.address, usdOracle.abi, "setRoles", [roles.address]);
-  queue(marketplace.address, marketplace.abi, "setRoles", [roles.address]);
   queue(marketplace.address, marketplace.abi, "setFeeBps", [250]);
-  queue(roles.address, roles.abi, "grantOperator", [doctorWallet.address]);
   queue(roles.address, roles.abi, "grantTreasurer", [treasurer.address]);
 
   const multisigAbi = artifact("MockMultisig").abi;

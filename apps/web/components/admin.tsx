@@ -46,7 +46,6 @@ export function Provenance({
 }
 
 const IDENTITY_LABELS: Readonly<Record<AdminIdentity, { label: string; tone: "success" | "info" | "warning" }>> = {
-  operator: { label: "مشغّل", tone: "success" },
   treasurer: { label: "أمين الخزنة", tone: "success" },
   governance: { label: "موقِّع في الـ multisig", tone: "info" },
   none: { label: "بدون صلاحية", tone: "warning" },
@@ -106,10 +105,10 @@ export function AdminGate({ children }: { children: ReactNode }) {
     return (
       <div className="stack" style={{ gap: 12 }}>
         <Alert tone="warning" title="هذه المحفظة لا تحمل أي دور إداري">
-          اللوحة مخصّصة لمن يحمل دور مشغّل أو أمين خزنة في عقد الأدوار، أو لمن يملك حصة في الـ multisig
-          الذي يقترح على الـ timelock. تحقّقنا من ذلك بقراءة{" "}
+          اللوحة مخصّصة لمن يحمل دور أمين الخزنة في عقد الأدوار، أو لمن يملك حصة في الـ multisig
+          الذي يقترح على الـ timelock. لا يوجد دور مشغّل: كل تغيير في السياسة يمرّ بالـ timelock. تحقّقنا من ذلك بقراءة{" "}
           <span className="mono" dir="ltr">
-            rolesOf({shortAddress(address)})
+            isTreasurer({shortAddress(address)})
           </span>{" "}
           و<span className="mono">isOwner</span> مباشرة من العقود.
         </Alert>

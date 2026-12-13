@@ -46,12 +46,12 @@ export default function AdminAccessPage() {
               </div>
               <div className="grid-3">
                 <div className="card stack" style={{ gap: 8 }}>
-                  <strong>المشغّلون</strong>
-                  <AddressList addresses={data.operators} empty="لا أحد يحمل هذا الدور" />
-                  <p className="tiny muted" style={{ margin: 0 }}>
-                    يغيّرون الإعدادات التشغيلية فقط: فترة السماح، الحد الأدنى لطول الاسم، جدول الأسعار،
-                    وعمولة السوق داخل حدها.
+                  <strong>تغييرات السياسة</strong>
+                  <p className="small" style={{ margin: 0 }}>
+                    لا يوجد دور مفوَّض يغيّر فترة السماح أو طول الاسم أو الأسعار أو عمولة السوق. هذه كلها
+                    بيد المالك، أي الـ timelock، فلا تنفَّذ إلا بعد جدولة ومهلة.
                   </p>
+                  <span className="tiny muted">القرار لمصلحة الشفافية: تغيير سعري لا يحدث في معاملة واحدة.</span>
                 </div>
                 <div className="card stack" style={{ gap: 8 }}>
                   <strong>أمناء الخزنة</strong>

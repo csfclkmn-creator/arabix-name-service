@@ -119,7 +119,6 @@ contract ArabixGovernanceTest is Test {
         _schedule(address(nft), abi.encodeCall(nft.setRegistry, (address(registry))));
         _schedule(address(registry), abi.encodeCall(registry.setRegistrar, (address(registrar))));
         _schedule(address(registry), abi.encodeCall(registry.setResolverContract, (address(resolver))));
-        _schedule(address(registry), abi.encodeCall(registry.setRoles, (IArabixRoles(address(roles)))));
         _schedule(
             address(registrar),
             abi.encodeCall(
@@ -132,11 +131,7 @@ contract ArabixGovernanceTest is Test {
         _schedule(address(tokenTreasury), abi.encodeCall(tokenTreasury.setCollector, (address(marketplace), true)));
         _schedule(address(tokenTreasury), abi.encodeCall(tokenTreasury.setRoles, (IArabixRoles(address(roles)))));
         _schedule(address(treasury), abi.encodeCall(treasury.setRoles, (IArabixRoles(address(roles)))));
-        _schedule(address(oracle), abi.encodeCall(oracle.setRoles, (IArabixRoles(address(roles)))));
-        _schedule(address(usdOracle), abi.encodeCall(usdOracle.setRoles, (IArabixRoles(address(roles)))));
-        _schedule(address(marketplace), abi.encodeCall(marketplace.setRoles, (IArabixRoles(address(roles)))));
         _schedule(address(marketplace), abi.encodeCall(marketplace.setFeeBps, (uint16(250))));
-        _schedule(address(roles), abi.encodeCall(roles.grantOperator, (alice)));
         _schedule(address(roles), abi.encodeCall(roles.grantTreasurer, (bob)));
     }
 
@@ -191,12 +186,10 @@ contract ArabixGovernanceTest is Test {
         assertEq(nft.registry(), address(registry));
         assertEq(registry.registrar(), address(registrar));
         assertEq(registry.resolverContract(), address(resolver));
-        assertEq(address(registry.roles()), address(roles));
         assertEq(registrar.paymentToken(), address(usdc));
         assertTrue(tokenTreasury.isCollector(address(registrar)));
         assertTrue(tokenTreasury.isCollector(address(marketplace)));
         assertEq(marketplace.feeBps(), 250);
-        assertTrue(roles.isOperator(alice));
         assertTrue(roles.isTreasurer(bob));
     }
 
@@ -208,7 +201,7 @@ contract ArabixGovernanceTest is Test {
         vm.expectRevert();
         treasury.withdraw(address(this), 1);
         vm.expectRevert();
-        roles.grantOperator(address(this));
+        roles.grantTreasurer(address(this));
     }
 
     // ---------------------------------------------------------------------
@@ -293,17 +286,49 @@ contract ArabixGovernanceTest is Test {
     }
 
     // ---------------------------------------------------------------------
-    // Role separation
+    // Policy is timelocked, not delegated
     // ---------------------------------------------------------------------
 
-    function testOperatorCanChangeOperationalConfiguration() public {
-        vm.startPrank(alice);
-        registry.setGracePeriod(14 days);
+    /// @dev The five policy setters: grace window, minimum label length, both price schedules and
+    ///      the marketplace fee. Each one must be unreachable for a delegated role or a stranger,
+    ///      and reachable only through the timelock's schedule-and-wait path.
+    function testPolicySettersAreUnreachableWithoutTheTimelock() public {
+        vm.startPrank(bob); // holds the treasury role, the only delegated role in the protocol
+        vm.expectRevert();
+        registry.setGracePeriod(1 days);
+        vm.expectRevert();
         registry.setMinLabelLength(4);
-        oracle.setTierPrices(0.06 ether, 0.02 ether, 0.003 ether);
-        usdOracle.setTierPrices(40_000000, 20_000000, 12_000000, 6_000000);
-        marketplace.setFeeBps(300);
+        vm.expectRevert();
+        oracle.setTierPrices(1, 1, 1);
+        vm.expectRevert();
+        usdOracle.setTierPrices(1, 1, 1, 1);
+        vm.expectRevert();
+        marketplace.setFeeBps(100);
         vm.stopPrank();
+
+        vm.startPrank(dave);
+        vm.expectRevert();
+        registry.setGracePeriod(1 days);
+        vm.expectRevert();
+        marketplace.setFeeBps(100);
+        vm.stopPrank();
+    }
+
+    function testEveryPolicySetterExecutesOnlyAfterTheTimelockDelay() public {
+        _schedule(address(registry), abi.encodeCall(registry.setGracePeriod, (14 days)));
+        _schedule(address(registry), abi.encodeCall(registry.setMinLabelLength, (4)));
+        _schedule(address(oracle), abi.encodeCall(oracle.setTierPrices, (0.06 ether, 0.02 ether, 0.003 ether)));
+        _schedule(
+            address(usdOracle), abi.encodeCall(usdOracle.setTierPrices, (40_000000, 20_000000, 12_000000, 6_000000))
+        );
+        _schedule(address(marketplace), abi.encodeCall(marketplace.setFeeBps, (uint16(300))));
+
+        // Nothing has moved yet: the operations are scheduled, not executed.
+        assertEq(registry.gracePeriod(), 30 days);
+        assertEq(registry.minLabelLength(), 3);
+        assertEq(marketplace.feeBps(), 250);
+
+        _executeAllScheduled();
 
         assertEq(registry.gracePeriod(), 14 days);
         assertEq(registry.minLabelLength(), 4);
@@ -312,25 +337,9 @@ contract ArabixGovernanceTest is Test {
         assertEq(marketplace.feeBps(), 300);
     }
 
-    function testOperatorCannotTouchMoneyOrMinting() public {
-        _registerName("doctor", alice);
-        vm.deal(address(treasury), 1 ether);
-
-        vm.startPrank(alice);
-        vm.expectRevert(abi.encodeWithSelector(ArabixTreasury.NotTreasurer.selector, alice));
-        treasury.withdraw(alice, 1);
-        vm.expectRevert(abi.encodeWithSelector(ArabixTokenTreasury.NotTreasurer.selector, alice));
-        tokenTreasury.withdrawToken(address(usdc), alice, 1);
-        vm.expectRevert();
-        registry.setRegistrar(dave);
-        vm.expectRevert();
-        nft.setRegistry(dave);
-        vm.expectRevert();
-        roles.grantTreasurer(alice);
-        vm.expectRevert();
-        marketplace.setRoles(IArabixRoles(address(0)));
-        vm.stopPrank();
-    }
+    // ---------------------------------------------------------------------
+    // The treasury role, and only the treasury role
+    // ---------------------------------------------------------------------
 
     function testTreasurerCanWithdrawButCannotChangeConfiguration() public {
         _registerName("doctor", alice);
@@ -355,12 +364,13 @@ contract ArabixGovernanceTest is Test {
         tokenTreasury.withdrawToken(address(usdc), bob, 5_000000);
         assertEq(usdc.balanceOf(bob), 5_000000);
 
-        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.NotOperator.selector, bob));
+        // The same role cannot change a single setting.
+        vm.expectRevert();
         registry.setGracePeriod(1 days);
-        vm.expectRevert(abi.encodeWithSelector(ArabixMarketplace.NotOperator.selector, bob));
+        vm.expectRevert();
         marketplace.setFeeBps(100);
         vm.expectRevert();
-        roles.grantOperator(bob);
+        roles.grantTreasurer(bob);
         vm.stopPrank();
     }
 
@@ -368,34 +378,34 @@ contract ArabixGovernanceTest is Test {
         _registerName("doctor", alice);
 
         vm.startPrank(dave);
-        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.NotOperator.selector, dave));
-        registry.setGracePeriod(1 days);
         vm.expectRevert(abi.encodeWithSelector(ArabixTreasury.NotTreasurer.selector, dave));
         treasury.withdraw(dave, 1);
+        vm.expectRevert(abi.encodeWithSelector(ArabixTokenTreasury.NotTreasurer.selector, dave));
+        tokenTreasury.withdrawToken(address(usdc), dave, 1);
         vm.expectRevert();
-        roles.grantOperator(dave);
+        roles.grantTreasurer(dave);
         vm.stopPrank();
     }
 
-    function testRevokedOperatorLosesThePowerImmediately() public {
-        assertTrue(roles.isOperator(alice));
+    function testRevokedTreasurerLosesThePowerImmediately() public {
+        assertTrue(roles.isTreasurer(bob));
 
-        _schedule(address(roles), abi.encodeCall(roles.revokeOperator, (alice)));
+        _schedule(address(roles), abi.encodeCall(roles.revokeTreasurer, (bob)));
         _executeAllScheduled();
 
-        assertFalse(roles.isOperator(alice));
-        vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.NotOperator.selector, alice));
-        registry.setGracePeriod(1 days);
+        assertFalse(roles.isTreasurer(bob));
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(ArabixTreasury.NotTreasurer.selector, bob));
+        treasury.withdraw(bob, 1);
     }
 
-    function testRepointingRolesToZeroDisablesDelegation() public {
-        _schedule(address(registry), abi.encodeCall(registry.setRoles, (IArabixRoles(address(0)))));
+    function testRepointingTheRoleSetToZeroDisablesDelegation() public {
+        _schedule(address(treasury), abi.encodeCall(treasury.setRoles, (IArabixRoles(address(0)))));
         _executeAllScheduled();
 
-        vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.NotOperator.selector, alice));
-        registry.setGracePeriod(1 days);
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(ArabixTreasury.NotTreasurer.selector, bob));
+        treasury.withdraw(bob, 1);
     }
 
     function testRoleChangesAreAuditedOnChain() public {

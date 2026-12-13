@@ -43,7 +43,7 @@ mkdirSync(outDir, { recursive: true });
 
 /** anvil's public development keys: never funded, never used outside this local chain. */
 const KEYS = {
-  operator: "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",
+  treasurer: "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a",
   outsider: "0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a",
 };
 
@@ -144,7 +144,7 @@ async function shot(page, name, url, wait = 3200) {
 // The operator's view
 // ---------------------------------------------------------------------------
 
-const desktop = await contextFor(chain.accounts.doctorWallet, { width: 1440, height: 950 });
+const desktop = await contextFor(chain.accounts.treasurer, { width: 1440, height: 950 });
 const page = await desktop.newPage();
 page.on("console", (message) => {
   if (message.type() === "error") errors.push(message.text());
@@ -160,7 +160,7 @@ record(
   "operator sees the overview metrics",
   overview.includes("إجمالي الأسماء المسجّلة") && overview.includes("أرصدة الخزنة"),
 );
-record("operator identity is shown as مشغّل", overview.includes("مشغّل"));
+record("treasurer identity is shown", overview.includes("أمين الخزنة"));
 record(
   "the panel labels indexed data as derived from contract logs",
   overview.includes("مُجمَّعة من سجلات العقود"),
@@ -191,7 +191,7 @@ await shot(page, "admin-access-desktop", "/admin/access", 4200);
 const access = await page.locator("body").innerText();
 record(
   "the governance page lists the operator holding the role",
-  access.toLowerCase().includes(chain.roles.operator.toLowerCase()),
+  access.toLowerCase().includes(chain.roles.treasurer.toLowerCase()),
 );
 record("the governance page shows the timelock delay", access.includes("مهلة الـ timelock"));
 record(
@@ -232,7 +232,7 @@ process.stdout.write("captured admin-denied-desktop\n");
 // Mobile
 // ---------------------------------------------------------------------------
 
-const mobile = await contextFor(chain.accounts.doctorWallet, { width: 390, height: 844 }, true);
+const mobile = await contextFor(chain.accounts.treasurer, { width: 390, height: 844 }, true);
 const mobilePage = await mobile.newPage();
 await connect(mobilePage);
 for (const [name, url] of [
@@ -249,7 +249,7 @@ for (const [name, url] of [
 // The protected endpoint, called directly
 // ---------------------------------------------------------------------------
 
-const operator = privateKeyToAccount(KEYS.operator);
+const operator = privateKeyToAccount(KEYS.treasurer);
 const outsider = privateKeyToAccount(KEYS.outsider);
 
 function message(address, issuedAt, nonce) {
@@ -291,6 +291,31 @@ record(
 
 const replay = await callHealth(await signedPayload(operator, allowedNonce));
 record("the same nonce cannot be replayed", replay.status === 401, `status ${replay.status}`);
+
+// ---------------------------------------------------------------------------
+// The expired bucket, with a real nonzero count
+// ---------------------------------------------------------------------------
+
+// Move chain time past doctor.arabix's one-year expiry so the expired total is not a zero. This
+// is the last step on purpose: it changes the state of the throwaway local chain.
+await fetch(chain.rpcUrl, {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "evm_increaseTime", params: [400 * 86400] }),
+});
+await fetch(chain.rpcUrl, {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "evm_mine", params: [] }),
+});
+
+await page.goto(`${base}/admin`, { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(4500);
+const expiredBody = await page.locator("body").innerText();
+const expiredCard = expiredBody.split("منتهية (فترة السماح + قابلة للاستعادة)")[1] ?? "";
+record("the expired total is shown with a nonzero count", /\n\s*[1-9]/.test(expiredCard.slice(0, 40)), expiredCard.slice(0, 20).replace(/\n/g, " "));
+await page.screenshot({ path: join(outDir, "admin-overview-expired-desktop.png"), fullPage: true });
+process.stdout.write("captured admin-overview-expired-desktop\n");
 
 writeFileSync(join(outDir, "console-errors.json"), JSON.stringify(errors, null, 2));
 record("no console errors on the admin pages", errors.length === 0, `${errors.length} errors`);

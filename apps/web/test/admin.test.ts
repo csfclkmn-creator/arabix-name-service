@@ -94,6 +94,18 @@ describe("summarizeNames", () => {
     expect(summary.expiringSoon).toBe(3);
   });
 
+  it("reports an expired total that is grace plus reclaimable", () => {
+    const withExpired = [
+      { tokenId: 1n, label: "live", expiry: 2_000n, lastKind: "registered" as const, lastBlock: 1n },
+      { tokenId: 2n, label: "grace", expiry: 950n, lastKind: "registered" as const, lastBlock: 1n },
+      { tokenId: 3n, label: "gone", expiry: 100n, lastKind: "registered" as const, lastBlock: 1n },
+    ];
+    const summary = summarizeNames(withExpired, 1_000n, 100n, 30);
+    expect(summary.expired).toBe(2);
+    expect(summary.expired).toBe(summary.grace + summary.reclaimable);
+    expect(summary.active + summary.expired).toBe(summary.total);
+  });
+
   it("treats a zero-length grace period as no grace at all", () => {
     const summary = summarizeNames(names, 1_000n, 0n, 30);
     expect(summary.grace).toBe(0);
@@ -237,15 +249,14 @@ describe("reconcile", () => {
 });
 
 describe("admin identity", () => {
-  it("classifies a wallet by what it holds, operator first", () => {
-    expect(classifyAdminIdentity({ operator: true, treasurer: true, multisigOwner: false })).toBe("operator");
-    expect(classifyAdminIdentity({ operator: false, treasurer: true, multisigOwner: true })).toBe("treasurer");
-    expect(classifyAdminIdentity({ operator: false, treasurer: false, multisigOwner: true })).toBe("governance");
-    expect(classifyAdminIdentity({ operator: false, treasurer: false, multisigOwner: false })).toBe("none");
+  it("classifies a wallet by what it holds", () => {
+    expect(classifyAdminIdentity({ treasurer: true, multisigOwner: false })).toBe("treasurer");
+    expect(classifyAdminIdentity({ treasurer: false, multisigOwner: true })).toBe("governance");
+    expect(classifyAdminIdentity({ treasurer: false, multisigOwner: false })).toBe("none");
   });
 
   it("lets every administrative identity open the panel and read diagnostics, and nobody else", () => {
-    for (const identity of ["operator", "treasurer", "governance"] as const) {
+    for (const identity of ["treasurer", "governance"] as const) {
       expect(canOpenPanel(identity)).toBe(true);
       expect(canReadDiagnostics(identity)).toBe(true);
     }
@@ -275,9 +286,32 @@ describe("classifyOperation", () => {
 describe("the documented powers table", () => {
   it("gives every power a holder and a bound", () => {
     for (const power of ADMIN_POWERS) {
-      expect(["owner", "operator", "treasurer"]).toContain(power.holder);
+      expect(["owner", "treasurer"]).toContain(power.holder);
       expect(power.bound.length).toBeGreaterThan(0);
       expect(power.effect.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("keeps every policy setter behind the owner, so the timelock delays it", () => {
+    const policy = [
+      "setGracePeriod",
+      "setMinLabelLength",
+      "setTierPrices / setLengthPrice",
+      "setFeeBps",
+    ];
+    for (const fn of policy) {
+      for (const power of ADMIN_POWERS.filter((entry) => entry.fn === fn)) {
+        expect(power.holder).toBe("owner");
+        expect(power.bound).toContain("timelock");
+      }
+    }
+  });
+
+  it("grants no delegated role the power to change policy", () => {
+    const delegated = ADMIN_POWERS.filter((power) => power.holder !== "owner");
+    for (const power of delegated) {
+      expect(power.holder).toBe("treasurer");
+      expect(power.fn.toLowerCase()).toMatch(/withdraw|sweep/);
     }
   });
 

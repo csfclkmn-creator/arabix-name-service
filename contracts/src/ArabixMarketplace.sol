@@ -10,7 +10,6 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {IArabixMarketplace} from "./interfaces/IArabixMarketplace.sol";
 import {IArabixNFT} from "./interfaces/IArabixNFT.sol";
 import {IArabixRegistry} from "./interfaces/IArabixRegistry.sol";
-import {IArabixRoles} from "./interfaces/IArabixRoles.sol";
 import {IArabixTokenTreasury} from "./interfaces/IArabixTokenTreasury.sol";
 
 /// @title Arabix marketplace
@@ -53,11 +52,6 @@ contract ArabixMarketplace is Ownable2Step, ReentrancyGuard, IArabixMarketplace 
     /// @notice Marketplace fee in basis points, applied to new listings.
     uint16 public feeBps = DEFAULT_FEE_BPS;
 
-    /// @notice Delegated operational role set, or zero when no delegation is configured.
-    /// @dev Only `setFeeBps` consults it. The fee can still never exceed `MAX_FEE_BPS`, and a
-    ///      frozen listing fee can still only go down.
-    IArabixRoles public roles;
-
     mapping(uint256 tokenId => Listing) private _listings;
 
     error ZeroAddress();
@@ -77,7 +71,6 @@ contract ArabixMarketplace is Ownable2Step, ReentrancyGuard, IArabixMarketplace 
     error FeeTooHigh(uint16 feeBps);
     error NotPrunable(uint256 tokenId);
     error TransferMismatch(uint256 declared, uint256 received);
-    error NotOperator(address caller);
 
     constructor(IArabixNFT nft_, IArabixRegistry registry_, IArabixTokenTreasury treasury_, address initialOwner)
         Ownable(initialOwner)
@@ -213,16 +206,10 @@ contract ArabixMarketplace is Ownable2Step, ReentrancyGuard, IArabixMarketplace 
     // Admin
     // ---------------------------------------------------------------------
 
-    /// @notice Point the marketplace at the role set that may change the fee.
-    function setRoles(IArabixRoles newRoles) external onlyOwner {
-        emit RolesChanged(address(roles), address(newRoles));
-        roles = newRoles;
-    }
-
     /// @notice Change the fee applied to new listings. Bounded by MAX_FEE_BPS.
     /// @dev Operational: an operator may change it, but only within the same cap, and a fee
     ///      change can never raise the cut on a listing that already exists.
-    function setFeeBps(uint16 newFeeBps) external onlyOwnerOrOperator {
+    function setFeeBps(uint16 newFeeBps) external onlyOwner {
         if (newFeeBps > MAX_FEE_BPS) revert FeeTooHigh(newFeeBps);
         emit FeeUpdated(feeBps, newFeeBps);
         feeBps = newFeeBps;
@@ -294,17 +281,5 @@ contract ArabixMarketplace is Ownable2Step, ReentrancyGuard, IArabixMarketplace 
     function _isApproved(uint256 tokenId, address owner_) private view returns (bool) {
         if (nft.getApproved(tokenId) == address(this)) return true;
         return nft.isApprovedForAll(owner_, address(this));
-    }
-
-    /// @dev The owner always keeps the power; the operator role only adds callers.
-    modifier onlyOwnerOrOperator() {
-        if (!_isOwnerOrOperator(msg.sender)) revert NotOperator(msg.sender);
-        _;
-    }
-
-    function _isOwnerOrOperator(address account) private view returns (bool) {
-        if (account == owner()) return true;
-        address roleSet = address(roles);
-        return roleSet != address(0) && IArabixRoles(roleSet).isOperator(account);
     }
 }
