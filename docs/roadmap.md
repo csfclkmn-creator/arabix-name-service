@@ -1,0 +1,92 @@
+# Roadmap
+
+Each phase ends with exit criteria. A phase is not done because code exists; it is done when
+its checks run and pass. Mainnet is gated: see the last section.
+
+## Phase 0: initialization (this commit series)
+
+Deliverables:
+
+- Architecture, repository structure, data model, threat model, roadmap, dependency inventory.
+- Contract interfaces, normalization library, pricing policy, registry skeleton.
+- Next.js, indexer and gateway skeletons; PostgreSQL schema; CI.
+- Tests for everything the skeleton actually implements.
+
+Exit criteria:
+
+- `forge build` succeeds.
+- `forge fmt --check` passes.
+- `forge test` passes (33 tests at this commit).
+- TypeScript typecheck passes for all workspaces.
+- No secret in the tree; no deployment performed.
+
+## Phase 1: complete the registry
+
+- Reserved-label list committed before public registration.
+- Commit-reveal or a private order flow for premium registrations (T-01).
+- Events carry enough data for the indexer without extra reads.
+- Property tests for expiry, grace and reclaim over long time ranges.
+- Gas report published; `forge snapshot` committed.
+
+Exit criteria: full branch coverage on `ArabixRegistry`, gas report reviewed, no `TODO` left
+in `contracts/src`.
+
+## Phase 2: resolvers
+
+- `ArabixResolver` implementing `addr`, `contenthash` and `text`.
+- Ownership re-check on every write (T-07).
+- Per-name resolver migration that the owner initiates and can reverse.
+- Tests: transfer revokes the seller's write access; records survive a transfer.
+
+Exit criteria: resolver tests green, threat T-07 closed.
+
+## Phase 3: frontend
+
+- Search, availability, registration, renewal, record editing, transfer.
+- Direct contract reads for availability; the indexer is used for history only.
+- Wallet connection on Base Sepolia, explicit chain switch, no mainnet chain in the config.
+- Arabic-first UI copy with a Latin fallback, RTL layout, accessibility pass.
+- End-to-end test against a Sepolia deployment.
+
+Exit criteria: E2E green on Sepolia, accessibility pass, no key in the bundle.
+
+## Phase 4: Web2 gateway
+
+- Wildcard DNS and TLS, label routing, contenthash verification, IPFS fetch and cache.
+- Strict CSP, per-name host isolation, no cookies, HSTS, `nosniff`.
+- Reorg-safe reads, `410` for expired names, renewal notice page.
+- Rate limiting and a per-label circuit breaker.
+- Load test at target QPS; runbook for DNS and TLS incidents.
+
+Exit criteria: security review of the CSP and host isolation, load test recorded, runbook
+published.
+
+## Phase 5: operations and policy
+
+- Abuse reporting and takedown process with published response times.
+- Opt-in expiry reminders, with no address harvesting.
+- Monitoring dashboards for the detection signals in `docs/threat-model.md` section 6.
+- Published reserved-name policy and dispute process.
+
+Exit criteria: policy pages live, monitoring wired to alerts.
+
+## Phase 6: marketplace
+
+- `ArabixMarketplace` implementing `IArabixMarketplace`: listings over approved tokens, no
+  escrow, expiry-aware listings so a listing cannot outlive the name.
+- Fee model decided and published before code.
+- Tests: listing after expiry, sale racing a reclaim, approval revocation.
+
+Exit criteria: marketplace tests green, fee model published.
+
+## Mainnet gate
+
+Mainnet deployment requires, in order:
+
+1. External audit closed, with findings fixed or accepted in writing.
+2. All phases above at their exit criteria.
+3. A recorded authorization decision in this repository naming the deployer, the treasury
+   and the owner multisig.
+4. A dry run on Base Sepolia with the exact same bytecode and constructor arguments.
+
+Until then: Base Sepolia only, no real funds, no mainnet RPC in any configuration file.
