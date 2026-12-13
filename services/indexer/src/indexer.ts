@@ -43,10 +43,35 @@ export interface ChainReader {
   getBlock(args: { blockNumber: bigint }): Promise<{ hash: Hash }>;
 }
 
+/** Thrown when the block the cursor points at is no longer on the canonical chain. */
+export class ReorgDetectedError extends Error {
+  readonly blockNumber: bigint;
+  readonly indexedHash: string;
+  readonly canonicalHash: string;
+
+  constructor(blockNumber: bigint, indexedHash: string, canonicalHash: string) {
+    super(
+      `reorg detected at block ${blockNumber}: indexed ${indexedHash}, canonical ${canonicalHash}. ` +
+        "The indexer stops rather than writing events from a chain that no longer exists; " +
+        "see docs/monitoring.md for the recovery procedure.",
+    );
+    this.name = "ReorgDetectedError";
+    this.blockNumber = blockNumber;
+    this.indexedHash = indexedHash;
+    this.canonicalHash = canonicalHash;
+  }
+}
+
 /**
  * Phase 0 skeleton: pulls logs in a bounded range and persists them.
- * Deliberately incomplete: reorg rollback and the names-table projection are phase 1 work.
- * See docs/roadmap.md.
+ *
+ * Two safety properties are implemented here rather than left to the operator:
+ * - the cursor block is checked against the canonical chain before a pass, so a reorg stops the
+ *   indexer instead of appending events from a chain that no longer exists;
+ * - event writes are keyed on (tx_hash, log_index), so replaying a range is idempotent.
+ *
+ * Deliberately incomplete: automatic rollback and the names-table projection are phase 1 work.
+ * See docs/roadmap.md and docs/monitoring.md.
  */
 export class RegistryIndexer {
   constructor(
@@ -64,6 +89,9 @@ export class RegistryIndexer {
     const head = await this.client.getBlockNumber();
     const safeHead = head - BigInt(this.config.INDEXER_CONFIRMATIONS);
     const cursor = await getCursor(this.pool);
+    if (cursor !== null) {
+      await this.#assertCursorIsCanonical(cursor.block, cursor.hash);
+    }
     const from = cursor ? cursor.block + 1n : this.config.REGISTRY_DEPLOY_BLOCK;
     if (safeHead < from) {
       return { from, to: safeHead, events: 0 };
@@ -82,6 +110,16 @@ export class RegistryIndexer {
     const lastBlock = await this.client.getBlock({ blockNumber: safeHead });
     await setCursor(this.pool, this.client.chain?.id ?? 84532, safeHead, lastBlock.hash);
     return { from, to: safeHead, events: count };
+  }
+
+  /// @dev Fails closed when the stored cursor block is no longer the canonical block at that
+  ///      height. An indexer that keeps writing through a reorg silently mixes two chains, and
+  ///      every figure derived from the database inherits the error.
+  async #assertCursorIsCanonical(blockNumber: bigint, indexedHash: string): Promise<void> {
+    const canonical = await this.client.getBlock({ blockNumber });
+    if (canonical.hash.toLowerCase() !== indexedHash.toLowerCase()) {
+      throw new ReorgDetectedError(blockNumber, indexedHash, canonical.hash);
+    }
   }
 }
 

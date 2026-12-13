@@ -68,4 +68,6 @@ jobs:
         run: npm test -w @arabix/web
       - name: gateway unit tests
         run: npm test -w @arabix/gateway
+      - name: indexer unit tests
+        run: npm test -w @arabix/indexer
       - run: npm run build -w @arabix/web
