@@ -17,8 +17,8 @@ mainnet RPC is configured, and no key material exists in the tree.
 | Area | State |
 | --- | --- |
 | Architecture, data model, threat model, roadmap | written (`docs/`) |
-| Registry, pricing, normalization contracts | implemented and tested (skeleton scope) |
-| Resolvers, marketplace, reserved names, subdomains | interface or design only |
+| NFT, registry, registrar, price oracle, treasury, resolver | implemented and tested |
+| Marketplace, reserved names, subdomains, Arabic labels | interface or design only |
 | Frontend | skeleton, no deployment |
 | Indexer and Web2 gateway | skeleton, no deployment |
 | Database schema | written, not applied |
@@ -69,7 +69,7 @@ git submodule update --init --recursive
 | --- | --- | --- |
 | Contract compile | `cd contracts && forge build` | pass (solc 0.8.24, cancun, optimizer on) |
 | Format | `cd contracts && forge fmt --check` | pass |
-| Contract tests | `cd contracts && forge test` | pass, 33 of 33 |
+| Contract tests | `cd contracts && forge test` | pass, 125 of 125 (8 suites plus an invariant suite) |
 | TypeScript typecheck | `npm run typecheck` | pass for `@arabix/web`, `@arabix/indexer`, `@arabix/gateway` |
 | Frontend production build | `npm run build -w @arabix/web` | pass (compiles and prerenders `/` and `/_not-found`) |
 | SQL schema | `psql -f db/schema.sql` | not run, no PostgreSQL instance in this environment |
@@ -81,18 +81,23 @@ end-to-end wallet flows. The skeleton's automated tests cover the contracts only
 
 ## What the contracts actually do
 
-- Normalize a label (ASCII `a-z0-9-`, 3 to 63 bytes, no edge hyphens) and hash it into the
-  token id.
-- Register: charge per year by label length, refund the excess, mint ERC-721, set expiry.
-- Renew: extends from the current expiry, or from now inside the 30-day grace period.
-- Expire lazily: a name is reclaimable once `expiry + 30 days` has passed; reclaiming burns
-  the old token and issues a fresh one with the resolver cleared.
-- Hold a resolver pointer writable by the owner or an approved operator.
-- Let the owner change pricing, treasury and metadata base URI, and sweep fees. No admin path
-  can mint, burn or transfer a name.
+Six contracts, one job each:
 
-Not implemented: Arabic-script labels, resolvers, marketplace, reserved names, auctions,
-commit-reveal registration, subdomains, upgradeability. The reasons are in
+- `ArabixNFT`: ERC-721 ownership. Only the registry mints or burns, so a reclaim cannot leave
+  a stale approval behind.
+- `ArabixRegistry`: expiry, grace, resolver pointer, and the authorization answers the
+  resolver and registrar ask for.
+- `ArabixRegistrar`: normalize once, quote the canonical form, take payment, forward the fee
+  to the treasury, refund the excess. Renewal is limited to the owner or an approved operator.
+- `ArabixPriceOracle`: per-year price by label length, with per-length overrides.
+- `ArabixTreasury`: fee custody with owner-gated, reentrancy-guarded withdrawal.
+- `ArabixResolver`: address, content hash, text and metadata records. Writes need live
+  ownership; reads stop at expiry; reclaim clears every record.
+
+Label rules: ASCII `a-z0-9-`, 3 to 63 bytes, no edge hyphens, hashed into the token id.
+
+Not implemented: Arabic-script labels, marketplace, reserved names, auctions, commit-reveal
+registration, subdomains, upgradeability. The reasons are in
 [`docs/architecture.md`](docs/architecture.md) and [`docs/threat-model.md`](docs/threat-model.md).
 
 ## Documentation

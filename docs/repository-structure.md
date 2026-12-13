@@ -6,13 +6,19 @@ arabix-name-service/
 ├── apps/web/                    Next.js frontend (skeleton, no deployment)
 ├── contracts/                   Foundry project (Solidity 0.8.24, Base)
 │   ├── src/
-│   │   ├── ArabixRegistry.sol   ERC-721 registry: registration, renewal, grace, records
-│   │   ├── FlatPricing.sol      length-tiered annual pricing policy
-│   │   ├── interfaces/          IArabixRegistry, IArabixResolver, IArabixPricing,
+│   │   ├── ArabixNFT.sol        ERC-721 ownership; registry-gated mint and burn
+│   │   ├── ArabixRegistry.sol   expiry, grace, resolver pointer, authorization answers
+│   │   ├── ArabixRegistrar.sol  quote, payment, refund; drives the registry
+│   │   ├── ArabixPriceOracle.sol per-year price by length, with per-length overrides
+│   │   ├── ArabixTreasury.sol   fee custody and owner-gated withdrawal
+│   │   ├── ArabixResolver.sol   address, contenthash, text and metadata records
+│   │   ├── FlatPricing.sol      alternative static pricing policy (unchanged)
+│   │   ├── interfaces/          IArabixNFT, IArabixRegistry, IArabixRegistrar,
+│   │   │                        IArabixResolver, IArabixPricing, IArabixTreasury,
 │   │   │                        IArabixMarketplace (interface only)
 │   │   └── libraries/
 │   │       └── NameUtils.sol    label normalization and hashing
-│   ├── test/                    forge-std tests + harness for library reverts
+│   ├── test/                    forge-std tests, shared base, invariants, harnesses
 │   ├── script/Deploy.s.sol      Base Sepolia deployment script (never run here)
 │   ├── lib/                     git submodules: forge-std, openzeppelin-contracts
 │   ├── foundry.toml             solc 0.8.24, cancun, optimizer on

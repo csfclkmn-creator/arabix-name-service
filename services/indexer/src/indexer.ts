@@ -4,7 +4,12 @@ import { toEventSelector, type Address, type Hash, type Hex } from "viem";
 import { getCursor, recordEvent, setCursor } from "./db.js";
 import type { IndexerConfig } from "./config.js";
 
-/** Event signatures the indexer cares about. Kept as text so the topics are derived here. */
+/**
+ * Event signatures the indexer cares about. Kept as text so the topics are derived here.
+ * These are emitted by ArabixRegistry, which stays the single address to index even though
+ * minting and burning now happen in ArabixNFT. Ownership changes arrive as ERC-721 Transfer
+ * logs from the NFT address, which this skeleton does not yet subscribe to (phase 1).
+ */
 const SIGNATURES = {
   Registered: "Registered(uint256,string,address,uint64,uint256)",
   Renewed: "Renewed(uint256,string,uint64,uint256)",
