@@ -28,7 +28,18 @@ import { fileURLToPath } from "node:url";
 import { CID } from "multiformats/cid";
 import { sha256 } from "multiformats/hashes/sha2";
 import * as raw from "multiformats/codecs/raw";
-import { createPublicClient, createWalletClient, getAddress, http, keccak256, toBytes, toHex } from "viem";
+import {
+  createPublicClient,
+  createWalletClient,
+  encodeFunctionData,
+  getAddress,
+  http,
+  keccak256,
+  toBytes,
+  toHex,
+  zeroAddress,
+  zeroHash,
+} from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
@@ -41,6 +52,19 @@ const OUT_DIR = join(CONTRACTS_DIR, "out");
 const DEPLOYER_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 /** anvil account #1: the wallet address doctor.arabix points at, and the seller of clinic.arabix. */
 const DOCTOR_WALLET_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
+/** anvil account #2: second multisig owner and the treasurer role holder. */
+const TREASURER_KEY = "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a";
+/** anvil account #3: third multisig owner. */
+const GOVERNOR_KEY = "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6";
+/** anvil account #4: holds no role and no multisig share, so the panel must refuse it. */
+const OUTSIDER_KEY = "0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a";
+
+/**
+ * Delay the local timelock enforces before a scheduled administrative change can execute. The
+ * production figure is a day or more; an hour keeps the local chain's clock sane while still
+ * being long enough that the dashboard shows a genuinely pending proposal.
+ */
+const GOVERNANCE_DELAY = 3600;
 
 const CHAIN_ID = 84532;
 
@@ -118,6 +142,15 @@ const publicClient = createPublicClient({ transport: http(rpcUrl) });
 const wallet = createWalletClient({ account: deployer, transport: http(rpcUrl) });
 /** A second signer for the flows that must not come from the deployer (USDC payer, seller). */
 const doctorClient = createWalletClient({ account: doctorWallet, transport: http(rpcUrl) });
+/** The other two multisig owners. Each keeps its own nonce sequence, never the deployer's. */
+const treasurerClient = createWalletClient({
+  account: privateKeyToAccount(TREASURER_KEY),
+  transport: http(rpcUrl),
+});
+const governorClient = createWalletClient({
+  account: privateKeyToAccount(GOVERNOR_KEY),
+  transport: http(rpcUrl),
+});
 
 async function waitForChain() {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -190,22 +223,39 @@ function labelhash(label) {
 async function main() {
   await waitForChain();
 
-  const nft = await deploy("ArabixNFT", [deployer.address]);
-  const registry = await deploy("ArabixRegistry", [nft.address, deployer.address]);
+  // ---------------------------------------------------------------- governance
+  // The administrative shape the dashboard reads: a 2-of-3 multisig proposes, an hour-long
+  // timelock holds every owner-gated power, and the two delegated roles sit below it. Every
+  // protocol contract is owned by the timelock from construction, so no window exists in which
+  // a development key is the owner.
+  const treasurer = privateKeyToAccount(TREASURER_KEY);
+  const governor = privateKeyToAccount(GOVERNOR_KEY);
+
+  const multisig = await deploy("MockMultisig", [
+    [doctorWallet.address, treasurer.address, governor.address],
+    2,
+  ]);
+  const timelock = await deploy("TimelockController", [
+    BigInt(GOVERNANCE_DELAY),
+    [multisig.address],
+    [zeroAddress], // anyone may execute once the delay has passed
+    zeroAddress, // no admin key: the timelock administers itself through delayed proposals
+  ]);
+  const roles = await deploy("ArabixRoles", [timelock.address]);
+
+  const owner = timelock.address;
+
+  const nft = await deploy("ArabixNFT", [owner]);
+  const registry = await deploy("ArabixRegistry", [nft.address, owner]);
   const oracle = await deploy("ArabixPriceOracle", [
     50_000_000_000_000_000n, // 0.05 ETH / year for 3 characters
     10_000_000_000_000_000n, // 0.01 ETH / year for 4
     2_000_000_000_000_000n, // 0.002 ETH / year for 5+
-    deployer.address,
+    owner,
   ]);
-  const treasury = await deploy("ArabixTreasury", [deployer.address]);
-  const registrar = await deploy("ArabixRegistrar", [
-    registry.address,
-    oracle.address,
-    treasury.address,
-    deployer.address,
-  ]);
-  const resolver = await deploy("ArabixResolver", [registry.address, deployer.address]);
+  const treasury = await deploy("ArabixTreasury", [owner]);
+  const registrar = await deploy("ArabixRegistrar", [registry.address, oracle.address, treasury.address, owner]);
+  const resolver = await deploy("ArabixResolver", [registry.address, owner]);
 
   // ERC-20 rail: a local 6-decimal test token, the USD schedule, the token treasury and the
   // marketplace. Prices are the proposed test tiers: 30 / 15 / 10 / 5 dollars a year.
@@ -216,35 +266,133 @@ async function main() {
     10_000000n,
     5_000000n,
     6,
-    deployer.address,
+    owner,
   ]);
-  const tokenTreasury = await deploy("ArabixTokenTreasury", [deployer.address]);
-  const marketplace = await deploy("ArabixMarketplace", [
-    nft.address,
-    registry.address,
-    tokenTreasury.address,
-    deployer.address,
-  ]);
+  const tokenTreasury = await deploy("ArabixTokenTreasury", [owner]);
+  const marketplace = await deploy("ArabixMarketplace", [nft.address, registry.address, tokenTreasury.address, owner]);
 
-  // Wiring, exactly as Deploy.s.sol does it.
-  await send(nft.address, nft.abi, "setRegistry", [registry.address]);
-  await send(registry.address, registry.abi, "setRegistrar", [registrar.address]);
-  await send(registry.address, registry.abi, "setResolverContract", [resolver.address]);
-  await send(registrar.address, registrar.abi, "setTokenRail", [
-    usdc.address,
-    usdOracle.address,
-    tokenTreasury.address,
-  ]);
-  await send(tokenTreasury.address, tokenTreasury.abi, "setTokenAllowed", [usdc.address, true]);
-  await send(tokenTreasury.address, tokenTreasury.abi, "setCollector", [registrar.address, true]);
-  await send(tokenTreasury.address, tokenTreasury.abi, "setCollector", [marketplace.address, true]);
-  await send(marketplace.address, marketplace.abi, "setFeeBps", [250]);
+  // Wiring, exactly as Deploy.s.sol does it, except that every call is an owner-gated call and
+  // therefore has to travel through the multisig and the timelock.
+  const timelockArtifact = artifact("TimelockController");
+  const ops = [];
+  const queue = (target, abi, functionName, args) => {
+    ops.push({
+      target,
+      data: encodeFunctionData({ abi, functionName, args }),
+      salt: keccak256(toBytes(`op-${ops.length}`)),
+    });
+  };
+
+  queue(nft.address, nft.abi, "setRegistry", [registry.address]);
+  queue(registry.address, registry.abi, "setRegistrar", [registrar.address]);
+  queue(registry.address, registry.abi, "setResolverContract", [resolver.address]);
+  queue(registry.address, registry.abi, "setRoles", [roles.address]);
+  queue(registrar.address, registrar.abi, "setTokenRail", [usdc.address, usdOracle.address, tokenTreasury.address]);
+  queue(tokenTreasury.address, tokenTreasury.abi, "setTokenAllowed", [usdc.address, true]);
+  queue(tokenTreasury.address, tokenTreasury.abi, "setCollector", [registrar.address, true]);
+  queue(tokenTreasury.address, tokenTreasury.abi, "setCollector", [marketplace.address, true]);
+  queue(tokenTreasury.address, tokenTreasury.abi, "setRoles", [roles.address]);
+  queue(treasury.address, treasury.abi, "setRoles", [roles.address]);
+  queue(oracle.address, oracle.abi, "setRoles", [roles.address]);
+  queue(usdOracle.address, usdOracle.abi, "setRoles", [roles.address]);
+  queue(marketplace.address, marketplace.abi, "setRoles", [roles.address]);
+  queue(marketplace.address, marketplace.abi, "setFeeBps", [250]);
+  queue(roles.address, roles.abi, "grantOperator", [doctorWallet.address]);
+  queue(roles.address, roles.abi, "grantTreasurer", [treasurer.address]);
+
+  const multisigAbi = artifact("MockMultisig").abi;
+
+  /** Propose through the multisig: one owner submits, a second approves, a third executes. */
+  async function propose(op) {
+    const call = encodeFunctionData({
+      abi: timelockArtifact.abi,
+      functionName: "schedule",
+      args: [op.target, 0n, op.data, zeroHash, op.salt, BigInt(GOVERNANCE_DELAY)],
+    });
+    // Each step waits for its receipt: the next call reads state the previous one wrote, and an
+    // unwritten nonce would leave the multisig's proposal id stale.
+    const submitted = await doctorClient.writeContract({
+      address: multisig.address,
+      abi: multisigAbi,
+      functionName: "submit",
+      args: [timelock.address, 0n, call],
+    });
+    await publicClient.waitForTransactionReceipt({ hash: submitted });
+
+    const id =
+      (await publicClient.readContract({
+        address: multisig.address,
+        abi: multisigAbi,
+        functionName: "transactionCount",
+      })) - 1n;
+
+    const approved = await treasurerClient.writeContract({
+      address: multisig.address,
+      abi: multisigAbi,
+      functionName: "approve",
+      args: [id],
+    });
+    await publicClient.waitForTransactionReceipt({ hash: approved });
+
+    const executed = await governorClient.writeContract({
+      address: multisig.address,
+      abi: multisigAbi,
+      functionName: "execute",
+      args: [id],
+    });
+    await publicClient.waitForTransactionReceipt({ hash: executed });
+
+    return id;
+  }
+
+  for (const op of ops) {
+    await propose(op);
+  }
+
+  // The timelock will not execute anything before its delay has passed; the local chain just has
+  // to be old enough. One jump covers the whole batch.
+  await publicClient.request({ method: "anvil_increaseTime", params: [GOVERNANCE_DELAY + 1] });
+  await publicClient.request({ method: "anvil_mine", params: [1] });
+
+  for (const op of ops) {
+    await send(timelock.address, timelockArtifact.abi, "execute", [op.target, 0n, op.data, zeroHash, op.salt]);
+  }
+
+  // One proposal stays pending on purpose, so the dashboard has a real scheduled change to show
+  // with its execution time rather than a fixture.
+  const pendingOp = {
+    target: registry.address,
+    data: encodeFunctionData({ abi: registry.abi, functionName: "setGracePeriod", args: [14n * 86400n] }),
+    salt: keccak256(toBytes("pending-grace-period")),
+  };
+  await propose(pendingOp);
 
   // Test balances for the local token. No value, no public network.
   await send(usdc.address, usdc.abi, "mint", [deployer.address, 1_000_000000n]);
   await send(usdc.address, usdc.abi, "mint", [doctorWallet.address, 1_000_000000n]);
 
   const siteCid = await contentCid(FIXTURE_SITE);
+
+  async function renew(label, years) {
+    const price = await publicClient.readContract({
+      address: registrar.address,
+      abi: registrar.abi,
+      functionName: "priceOf",
+      args: [label, BigInt(years)],
+    });
+    const hash = await wallet.writeContract({
+      address: registrar.address,
+      abi: registrar.abi,
+      functionName: "renew",
+      args: [label, BigInt(years)],
+      value: price,
+      account: deployer,
+      nonce: nextNonce++,
+    });
+    const receipt = await publicClient.waitForTransactionReceipt({ hash });
+    if (receipt.status !== "success") throw new Error(`renew(${label}) reverted`);
+    return receipt;
+  }
 
   async function register(label, years) {
     const price = await publicClient.readContract({
@@ -269,6 +417,8 @@ async function main() {
 
   const doctorReceipt = await register("doctor", 1);
   await register("shop", 1);
+  await register("medroute", 2);
+  await renew("doctor", 1);
 
   // clinic.arabix is registered by the second wallet on the USDC rail, then listed for sale, so
   // the marketplace page has a real listing to show and a real purchase to make.
@@ -285,6 +435,21 @@ async function main() {
     resolver.address,
     1n,
     clinicPrice[1],
+  ]);
+
+  const nilePrice = await publicClient.readContract({
+    address: registrar.address,
+    abi: registrar.abi,
+    functionName: "tokenPriceOf",
+    args: ["nile", 1n],
+  });
+  await sendAs(usdc.address, usdc.abi, "approve", [tokenTreasury.address, nilePrice[1]]);
+  await sendAs(registrar.address, registrar.abi, "registerWithToken", [
+    "nile",
+    doctorWallet.address,
+    resolver.address,
+    1n,
+    nilePrice[1],
   ]);
 
   const clinicTokenId = await publicClient.readContract({
@@ -331,6 +496,9 @@ async function main() {
     `NEXT_PUBLIC_REGISTRY_ADDRESS=${registry.address}`,
     `NEXT_PUBLIC_REGISTRAR_ADDRESS=${registrar.address}`,
     `NEXT_PUBLIC_MARKETPLACE_ADDRESS=${marketplace.address}`,
+    `NEXT_PUBLIC_ROLES_ADDRESS=${roles.address}`,
+    `NEXT_PUBLIC_TIMELOCK_ADDRESS=${timelock.address}`,
+    `NEXT_PUBLIC_MULTISIG_ADDRESS=${multisig.address}`,
     `NEXT_PUBLIC_DEPLOY_BLOCK=${deployBlock}`,
     "",
   ].join("\n");
@@ -352,8 +520,19 @@ async function main() {
     usdOracle: usdOracle.address,
     tokenTreasury: tokenTreasury.address,
     marketplace: marketplace.address,
+    roles: roles.address,
+    timelock: timelock.address,
+    multisig: multisig.address,
+    governanceDelay: GOVERNANCE_DELAY,
     deployBlock: deployBlock.toString(),
-    accounts: { deployer: deployer.address, doctorWallet: doctorWallet.address },
+    accounts: {
+      deployer: deployer.address,
+      doctorWallet: doctorWallet.address,
+      treasurer: treasurer.address,
+      governor: governor.address,
+      outsider: privateKeyToAccount(OUTSIDER_KEY).address,
+    },
+    roles: { operator: doctorWallet.address, treasurer: treasurer.address },
     siteCid,
     seeded: {
       doctor: { owner: deployer.address, addressRecord: doctorWallet.address, url: "https://medroute.example/doctor", cid: siteCid },

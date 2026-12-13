@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import { isAdminConfigured } from "../lib/admin-config";
 import { isConfigured } from "../lib/config";
 import { WalletChip } from "./wallet";
 
@@ -11,6 +12,9 @@ const LINKS: ReadonlyArray<{ href: string; label: string }> = [
   { href: "/dashboard", label: "أسماءي" },
   { href: "/marketplace", label: "السوق" },
   { href: "/activity", label: "السجل" },
+  // Only shown when this build has a role record and a timelock to read: a link to a panel that
+  // cannot answer anything would be noise on every other deployment.
+  ...(isAdminConfigured ? [{ href: "/admin", label: "الإدارة" }] : []),
 ];
 
 export function SiteHeader() {
@@ -33,7 +37,11 @@ export function SiteHeader() {
 
         <nav className="nav" aria-label="التنقل الرئيسي">
           {LINKS.map((link) => (
-            <Link key={link.href} href={link.href} data-active={pathname === link.href}>
+            <Link
+              key={link.href}
+              href={link.href}
+              data-active={pathname === link.href || (link.href === "/admin" && pathname.startsWith("/admin"))}
+            >
               {link.label}
             </Link>
           ))}
