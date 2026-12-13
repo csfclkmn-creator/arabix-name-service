@@ -10,6 +10,9 @@ interface IArabixNFT {
     function getApproved(uint256 tokenId) external view returns (address operator);
     function isApprovedForAll(address owner, address operator) external view returns (bool);
     function exists(uint256 tokenId) external view returns (bool);
+    /// @notice Plain ERC-721 transfer. The marketplace uses it so a sale moves ownership without
+    ///         a receiver callback between the sale and the payment.
+    function transferFrom(address from, address to, uint256 tokenId) external;
     function mint(address to, uint256 tokenId) external;
     function burn(uint256 tokenId) external;
 }
