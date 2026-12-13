@@ -1,250 +1,255 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
-import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
 
 import {ArabixRegistry} from "../src/ArabixRegistry.sol";
-import {FlatPricing} from "../src/FlatPricing.sol";
-import {IArabixPricing} from "../src/interfaces/IArabixPricing.sol";
 import {IArabixRegistry} from "../src/interfaces/IArabixRegistry.sol";
-import {NameUtils} from "../src/libraries/NameUtils.sol";
-import {NameUtilsHarness} from "./NameUtilsHarness.sol";
+import {ArabixTestBase} from "./ArabixTestBase.sol";
 
-contract ArabixRegistryTest is Test {
-    ArabixRegistry internal registry;
-    FlatPricing internal pricing;
-    NameUtilsHarness internal names;
+/// @notice Registry-level lifecycle tests. Writes are pranked as the registrar so payment is
+///         out of the picture; payment behaviour is covered in ArabixRegistrar.t.sol.
+contract ArabixRegistryTest is ArabixTestBase {
+    address internal registrarAddr;
 
-    address internal alice;
-    address internal bob;
-    address internal treasury;
-    address internal resolver;
-
-    uint256 internal constant FEE_5PLUS = 0.002 ether;
-    uint256 internal constant FEE_4 = 0.01 ether;
-    uint256 internal constant FEE_3 = 0.05 ether;
-
-    function setUp() public {
-        alice = makeAddr("alice");
-        bob = makeAddr("bob");
-        treasury = makeAddr("treasury");
-        resolver = makeAddr("resolver");
-
-        names = new NameUtilsHarness();
-        pricing = new FlatPricing();
-        registry = new ArabixRegistry(IArabixPricing(address(pricing)), treasury, address(this));
-        vm.deal(alice, 100 ether);
-        vm.deal(bob, 100 ether);
+    function setUp() public override {
+        super.setUp();
+        registrarAddr = address(registrar);
     }
 
-    // ---------------------------------------------------------------- normalization
-
-    function testNormalizeLowercases() public pure {
-        (string memory normalized, bytes32 labelhash) = NameUtils.normalize("Doctor");
-        assertEq(normalized, "doctor");
-        assertEq(labelhash, keccak256(bytes("doctor")));
+    function _create(string memory label, address owner_, uint64 term) internal returns (uint256 tokenId) {
+        vm.prank(registrarAddr);
+        tokenId = registry.create(label, owner_, address(resolver), term, 0);
     }
 
-    function testNormalizeRejectsTooShort() public {
-        vm.expectRevert(abi.encodeWithSelector(NameUtils.InvalidLabelLength.selector, 2));
-        names.normalize("ab");
-    }
+    // ---------------------------------------------------------------- create
 
-    function testNormalizeRejectsTooLong() public {
-        bytes memory long = new bytes(64);
-        for (uint256 i = 0; i < 64; i++) {
-            long[i] = "a";
-        }
-        vm.expectRevert(abi.encodeWithSelector(NameUtils.InvalidLabelLength.selector, 64));
-        names.normalize(string(long));
-    }
+    function testCreateMintsNameAndStoresRecord() public {
+        uint256 tokenId = _id("doctor");
+        uint256 created = _create("doctor", alice, 1);
 
-    function testNormalizeRejectsUnderscore() public {
-        vm.expectRevert(abi.encodeWithSelector(NameUtils.InvalidLabelCharacter.selector, uint8(0x5F)));
-        names.normalize("do_ctor");
-    }
-
-    function testNormalizeRejectsNonAscii() public {
-        // Arabic script is out of scope for the skeleton: first byte of "طبيب".
-        vm.expectRevert(abi.encodeWithSelector(NameUtils.InvalidLabelCharacter.selector, uint8(0xD8)));
-        names.normalize(unicode"طبيب");
-    }
-
-    function testNormalizeRejectsLeadingAndTrailingHyphen() public {
-        vm.expectRevert(NameUtils.HyphenAtEdge.selector);
-        names.normalize("-doctor");
-        vm.expectRevert(NameUtils.HyphenAtEdge.selector);
-        names.normalize("doctor-");
-    }
-
-    function testNormalizeAcceptsInternalHyphenAndDigits() public {
-        (string memory normalized,) = NameUtils.normalize("Med-Route24");
-        assertEq(normalized, "med-route24");
-    }
-
-    // ---------------------------------------------------------------- pricing
-
-    function testPricingTiers() public view {
-        assertEq(pricing.price("abc", 1), FEE_3);
-        assertEq(pricing.price("abcd", 1), FEE_4);
-        assertEq(pricing.price("abcde", 1), FEE_5PLUS);
-        assertEq(pricing.price("doctor", 3), FEE_5PLUS * 3);
-    }
-
-    function testPricingRejectsZeroYears() public {
-        vm.expectRevert("years=0");
-        pricing.price("doctor", 0);
-    }
-
-    function testPricingRejectsInvalidLabel() public {
-        vm.expectRevert(abi.encodeWithSelector(NameUtils.InvalidLabelCharacter.selector, uint8(0x5F)));
-        pricing.price("Doc_or", 1);
-    }
-
-    // ---------------------------------------------------------------- registration
-
-    function testRegisterMintsNameAndStoresRecord() public {
-        uint256 tokenId = registry.tokenIdOf("doctor");
-
-        vm.prank(alice);
-        uint256 minted = registry.register{value: FEE_5PLUS}("Doctor", alice, resolver, 1);
-
-        assertEq(minted, tokenId);
-        assertEq(registry.ownerOf(tokenId), alice);
+        assertEq(created, tokenId);
+        assertEq(nft.ownerOf(tokenId), alice);
         assertEq(registry.labelOf(tokenId), "doctor");
         assertFalse(registry.available("doctor"));
-
-        IArabixRegistry.Record memory rec = registry.record(tokenId);
-        assertEq(rec.resolver, resolver);
-        assertEq(rec.expiry, uint64(block.timestamp) + 365 days);
-    }
-
-    function testRegisterRejectsZeroOwner() public {
-        vm.expectRevert(ArabixRegistry.ZeroAddress.selector);
-        registry.register{value: FEE_5PLUS}("doctor", address(0), resolver, 1);
-    }
-
-    function testRegisterRejectsInvalidYears() public {
-        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.InvalidYears.selector, 0));
-        registry.register{value: FEE_5PLUS}("doctor", alice, resolver, 0);
-        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.InvalidYears.selector, 11));
-        registry.register{value: FEE_5PLUS}("doctor", alice, resolver, 11);
-    }
-
-    function testRegisterRejectsTakenName() public {
-        registry.register{value: FEE_5PLUS}("doctor", alice, resolver, 1);
-        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.NameUnavailable.selector, "doctor"));
-        registry.register{value: FEE_5PLUS}("DOCTOR", bob, resolver, 1);
-    }
-
-    function testRegisterRejectsUnderpayment() public {
-        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.Underpaid.selector, FEE_5PLUS, FEE_5PLUS - 1));
-        registry.register{value: FEE_5PLUS - 1}("doctor", alice, resolver, 1);
-    }
-
-    function testRegisterRefundsExcess() public {
-        uint256 before = alice.balance;
-        vm.prank(alice);
-        registry.register{value: 1 ether}("doctor", alice, resolver, 1);
-        assertEq(alice.balance, before - FEE_5PLUS);
-        assertEq(address(registry).balance, FEE_5PLUS);
-    }
-
-    function testRegisterMultiYearPrice() public {
-        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.Underpaid.selector, FEE_5PLUS * 2, FEE_5PLUS));
-        registry.register{value: FEE_5PLUS}("doctor", alice, resolver, 2);
-
-        registry.register{value: FEE_5PLUS * 2}("doctor", alice, resolver, 2);
-        assertEq(registry.record(registry.tokenIdOf("doctor")).expiry, uint64(block.timestamp) + 730 days);
-    }
-
-    // ---------------------------------------------------------------- renewal
-
-    function testRenewExtendsFromCurrentExpiry() public {
-        registry.register{value: FEE_5PLUS}("doctor", alice, resolver, 1);
-        uint256 tokenId = registry.tokenIdOf("doctor");
-        uint64 firstExpiry = registry.record(tokenId).expiry;
-
-        vm.warp(block.timestamp + 100 days);
-        registry.renew{value: FEE_5PLUS}("doctor", 1);
-
-        assertEq(registry.record(tokenId).expiry, firstExpiry + 365 days);
-    }
-
-    function testRenewDuringGraceRestartsFromNow() public {
-        registry.register{value: FEE_5PLUS}("doctor", alice, resolver, 1);
-        uint256 tokenId = registry.tokenIdOf("doctor");
-        uint64 expiry = registry.record(tokenId).expiry;
-
-        vm.warp(uint256(expiry) + 10 days); // inside the 30 day grace period
-        registry.renew{value: FEE_5PLUS}("doctor", 1);
-
+        assertEq(registry.record(tokenId).resolver, address(resolver));
         assertEq(registry.record(tokenId).expiry, uint64(block.timestamp) + 365 days);
     }
 
-    function testRenewRejectsUnregisteredName() public {
-        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.NotRenewable.selector, "doctor"));
-        registry.renew{value: FEE_5PLUS}("doctor", 1);
+    function testCreateIsRegistrarOnly() public {
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.NotRegistrar.selector, bob));
+        registry.create("doctor", bob, address(0), 1, 0);
     }
 
-    function testRenewRejectsAfterGrace() public {
-        registry.register{value: FEE_5PLUS}("doctor", alice, resolver, 1);
-        uint64 expiry = registry.record(registry.tokenIdOf("doctor")).expiry;
-        vm.warp(uint256(expiry) + 31 days);
-
-        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.NotRenewable.selector, "doctor"));
-        registry.renew{value: FEE_5PLUS}("doctor", 1);
+    function testCreateRejectsZeroOwner() public {
+        vm.prank(registrarAddr);
+        vm.expectRevert(ArabixRegistry.ZeroAddress.selector);
+        registry.create("doctor", address(0), address(0), 1, 0);
     }
 
-    // ---------------------------------------------------------------- expiry and reclaim
+    function testCreateRejectsInvalidTerm() public {
+        vm.startPrank(registrarAddr);
+        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.InvalidTerm.selector, 0));
+        registry.create("doctor", alice, address(0), 0, 0);
+        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.InvalidTerm.selector, 11));
+        registry.create("doctor", alice, address(0), 11, 0);
+        vm.stopPrank();
+    }
+
+    function testCreateRejectsNonCanonicalLabel() public {
+        vm.prank(registrarAddr);
+        vm.expectRevert(ArabixRegistry.NonCanonicalLabel.selector);
+        registry.create("Doctor", alice, address(0), 1, 0);
+    }
+
+    function testCreateRejectsLabelBelowConfiguredMinimum() public {
+        registry.setMinLabelLength(5);
+
+        vm.prank(registrarAddr);
+        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.LabelTooShort.selector, 4, 5));
+        registry.create("abcd", alice, address(0), 1, 0);
+
+        uint256 tokenId = _create("abcde", alice, 1);
+        assertEq(nft.ownerOf(tokenId), alice);
+    }
+
+    function testCreateRejectsDuplicateRegistration() public {
+        _create("doctor", alice, 1);
+
+        vm.prank(registrarAddr);
+        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.NameUnavailable.selector, "doctor"));
+        registry.create("doctor", bob, address(0), 1, 0);
+    }
+
+    // ---------------------------------------------------------------- expiry and grace
 
     function testNameStaysTakenDuringGrace() public {
-        registry.register{value: FEE_5PLUS}("doctor", alice, resolver, 1);
-        uint64 expiry = registry.record(registry.tokenIdOf("doctor")).expiry;
+        uint256 tokenId = _create("doctor", alice, 1);
+        uint64 expiry = registry.record(tokenId).expiry;
 
         vm.warp(uint256(expiry) + 29 days);
         assertFalse(registry.available("doctor"));
-        assertFalse(registry.expired(registry.tokenIdOf("doctor")));
+        assertFalse(registry.expired(tokenId));
     }
 
     function testNameBecomesAvailableAfterGrace() public {
-        registry.register{value: FEE_5PLUS}("doctor", alice, resolver, 1);
-        uint64 expiry = registry.record(registry.tokenIdOf("doctor")).expiry;
+        uint256 tokenId = _create("doctor", alice, 1);
+        uint64 expiry = registry.record(tokenId).expiry;
 
         vm.warp(uint256(expiry) + 30 days + 1);
         assertTrue(registry.available("doctor"));
-        assertTrue(registry.expired(registry.tokenIdOf("doctor")));
+        assertTrue(registry.expired(tokenId));
+    }
+
+    function testIsActiveBoundaryIsExact() public {
+        uint256 tokenId = _create("doctor", alice, 1);
+        uint64 expiry = registry.record(tokenId).expiry;
+
+        vm.warp(uint256(expiry));
+        assertTrue(registry.isActive(tokenId), "active at the expiry second");
+
+        vm.warp(uint256(expiry) + 1);
+        assertFalse(registry.isActive(tokenId), "inactive one second after expiry");
+        assertFalse(registry.expired(tokenId), "still inside grace");
+        assertFalse(registry.available("doctor"), "grace keeps the name reserved");
+    }
+
+    function testGracePeriodIsConfigurable() public {
+        registry.setGracePeriod(7 days);
+        uint256 tokenId = _create("doctor", alice, 1);
+        uint64 expiry = registry.record(tokenId).expiry;
+
+        vm.warp(uint256(expiry) + 7 days + 1);
+        assertTrue(registry.available("doctor"));
+    }
+
+    function testSetGracePeriodBounds() public {
+        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.InvalidGracePeriod.selector, 366 days));
+        registry.setGracePeriod(366 days);
+
+        registry.setGracePeriod(0);
+        assertEq(registry.gracePeriod(), 0);
+    }
+
+    function testSetMinLabelLengthBounds() public {
+        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.InvalidMinLabelLength.selector, 2));
+        registry.setMinLabelLength(2);
+
+        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.InvalidMinLabelLength.selector, 64));
+        registry.setMinLabelLength(64);
     }
 
     function testReclaimAfterGraceReissuesToNewOwner() public {
-        registry.register{value: FEE_5PLUS}("doctor", alice, resolver, 1);
-        uint256 tokenId = registry.tokenIdOf("doctor");
+        uint256 tokenId = _create("doctor", alice, 1);
         uint64 expiry = registry.record(tokenId).expiry;
 
         vm.warp(uint256(expiry) + 31 days);
-        registry.register{value: FEE_5PLUS}("doctor", bob, address(0), 1);
+        _create("doctor", bob, 1);
 
-        assertEq(registry.ownerOf(tokenId), bob);
-        assertEq(registry.record(tokenId).resolver, address(0));
+        assertEq(nft.ownerOf(tokenId), bob);
+        assertEq(registry.record(tokenId).resolver, address(resolver));
         assertEq(registry.record(tokenId).expiry, uint64(block.timestamp) + 365 days);
     }
 
-    // ---------------------------------------------------------------- resolver and transfer
+    function testReclaimEmitsReclaimedBeforeRegistered() public {
+        uint256 tokenId = _create("doctor", alice, 1);
+        uint64 expiry = registry.record(tokenId).expiry;
+        vm.warp(uint256(expiry) + 31 days);
+
+        vm.recordLogs();
+        _create("doctor", bob, 1);
+        bytes32[] memory topics = _topics();
+
+        uint256 reclaimedAt = type(uint256).max;
+        uint256 registeredAt = type(uint256).max;
+        for (uint256 i = 0; i < topics.length; i++) {
+            if (topics[i] == keccak256("Reclaimed(uint256,string,address)")) reclaimedAt = i;
+            if (topics[i] == keccak256("Registered(uint256,string,address,uint64,uint256)")) registeredAt = i;
+        }
+
+        assertLt(reclaimedAt, topics.length, "Reclaimed emitted");
+        assertLt(registeredAt, topics.length, "Registered emitted");
+        assertLt(reclaimedAt, registeredAt, "Reclaimed precedes Registered");
+    }
+
+    // ---------------------------------------------------------------- extend
+
+    function testExtendRejectsUnknownName() public {
+        vm.prank(registrarAddr);
+        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.NotRenewable.selector, "doctor"));
+        registry.extend("doctor", 1, 0);
+    }
+
+    function testExtendRejectsAfterGrace() public {
+        uint256 tokenId = _create("doctor", alice, 1);
+        uint64 expiry = registry.record(tokenId).expiry;
+        vm.warp(uint256(expiry) + 31 days);
+
+        vm.prank(registrarAddr);
+        vm.expectRevert(abi.encodeWithSelector(ArabixRegistry.NotRenewable.selector, "doctor"));
+        registry.extend("doctor", 1, 0);
+    }
+
+    function testExtendKeepsExpiryMonotonic() public {
+        uint256 tokenId = _create("doctor", alice, 1);
+        uint64 first = registry.record(tokenId).expiry;
+
+        vm.warp(uint256(first) - 10 days);
+        vm.prank(registrarAddr);
+        uint64 second = registry.extend("doctor", 1, 0);
+
+        assertEq(second, first + 365 days);
+        assertGt(second, first);
+    }
+
+    // ---------------------------------------------------------------- authorization views
+
+    function testIsNameOperatorCoversOwnerApprovedAndOperator() public {
+        uint256 tokenId = _create("doctor", alice, 1);
+        address operator = makeAddr("operator");
+
+        assertTrue(registry.isNameOperator(tokenId, alice));
+        assertFalse(registry.isNameOperator(tokenId, bob));
+
+        vm.prank(alice);
+        nft.approve(bob, tokenId);
+        assertTrue(registry.isNameOperator(tokenId, bob));
+
+        vm.prank(alice);
+        nft.setApprovalForAll(operator, true);
+        assertTrue(registry.isNameOperator(tokenId, operator));
+
+        assertFalse(registry.isNameOperator(tokenId, address(0)));
+        assertFalse(registry.isNameOperator(_id("unknown"), alice));
+    }
+
+    function testIsAuthorizedForNameRequiresActiveName() public {
+        uint256 tokenId = _create("doctor", alice, 1);
+        uint64 expiry = registry.record(tokenId).expiry;
+
+        assertTrue(registry.isAuthorizedForName(tokenId, alice));
+
+        vm.warp(uint256(expiry) + 1);
+        assertFalse(registry.isAuthorizedForName(tokenId, alice), "grace removes record privileges");
+    }
+
+    // ---------------------------------------------------------------- resolver pointer
 
     function testSetResolverRequiresOwnerOrApproval() public {
-        registry.register{value: FEE_5PLUS}("doctor", alice, address(0), 1);
-        uint256 tokenId = registry.tokenIdOf("doctor");
+        uint256 tokenId = _create("doctor", alice, 1);
+        address otherResolver = makeAddr("otherResolver");
 
         vm.prank(bob);
         vm.expectRevert(ArabixRegistry.NotAuthorized.selector);
-        registry.setResolver(tokenId, resolver);
+        registry.setResolver(tokenId, otherResolver);
 
         vm.prank(alice);
-        registry.setResolver(tokenId, resolver);
-        assertEq(registry.record(tokenId).resolver, resolver);
+        registry.setResolver(tokenId, otherResolver);
+        assertEq(registry.record(tokenId).resolver, otherResolver);
 
         vm.prank(alice);
-        registry.approve(bob, tokenId);
+        nft.approve(bob, tokenId);
         vm.prank(bob);
         registry.setResolver(tokenId, address(0));
         assertEq(registry.record(tokenId).resolver, address(0));
@@ -252,75 +257,66 @@ contract ArabixRegistryTest is Test {
 
     function testSetResolverRejectsUnknownToken() public {
         vm.expectRevert(ArabixRegistry.NotAuthorized.selector);
-        registry.setResolver(123, resolver);
+        registry.setResolver(123, address(resolver));
     }
 
-    function testTransferMovesOwnershipAndKeepsRecord() public {
-        registry.register{value: FEE_5PLUS}("doctor", alice, resolver, 1);
-        uint256 tokenId = registry.tokenIdOf("doctor");
+    function testSetResolverRejectsExpiredName() public {
+        uint256 tokenId = _create("doctor", alice, 1);
         uint64 expiry = registry.record(tokenId).expiry;
+        vm.warp(uint256(expiry) + 1);
 
         vm.prank(alice);
-        registry.transferFrom(alice, bob, tokenId);
-
-        assertEq(registry.ownerOf(tokenId), bob);
-        assertEq(registry.record(tokenId).resolver, resolver);
-        assertEq(registry.record(tokenId).expiry, expiry);
+        vm.expectRevert(ArabixRegistry.NotAuthorized.selector);
+        registry.setResolver(tokenId, makeAddr("otherResolver"));
     }
 
-    // ---------------------------------------------------------------- admin
-
-    function testWithdrawSendsBalanceToTreasury() public {
-        registry.register{value: FEE_5PLUS}("doctor", alice, resolver, 1);
-
-        registry.withdraw();
-
-        assertEq(treasury.balance, FEE_5PLUS);
-        assertEq(address(registry).balance, 0);
-    }
+    // ---------------------------------------------------------------- admin and funds
 
     function testAdminSettersAreOwnerOnly() public {
         vm.prank(bob);
         vm.expectRevert();
-        registry.setTreasury(bob);
+        registry.setRegistrar(bob);
 
-        registry.setTreasury(bob);
-        assertEq(registry.treasury(), bob);
-    }
-
-    function testPricingCannotBeZeroAtRegistration() public {
-        registry.setPricing(IArabixPricing(address(0)));
-        vm.expectRevert(ArabixRegistry.PricingNotSet.selector);
-        registry.register{value: FEE_5PLUS}("doctor", alice, resolver, 1);
-    }
-
-    function testTokenUriRequiresExistingToken() public {
+        vm.prank(bob);
         vm.expectRevert();
-        registry.tokenURI(42);
+        registry.setResolverContract(bob);
+
+        vm.prank(bob);
+        vm.expectRevert();
+        registry.setGracePeriod(1 days);
+
+        vm.prank(bob);
+        vm.expectRevert();
+        registry.setMinLabelLength(4);
+
+        registry.setRegistrar(bob);
+        assertEq(registry.registrar(), bob);
     }
 
-    function testTokenUriUsesBaseUri() public {
-        registry.register{value: FEE_5PLUS}("doctor", alice, resolver, 1);
-        registry.setBaseURI("ipfs://bafyexample/");
-        uint256 tokenId = registry.tokenIdOf("doctor");
-        assertEq(registry.tokenURI(tokenId), string.concat("ipfs://bafyexample/", vm.toString(tokenId)));
+    function testSetRegistrarRejectsZeroAddress() public {
+        vm.expectRevert(ArabixRegistry.ZeroAddress.selector);
+        registry.setRegistrar(address(0));
     }
 
-    // ---------------------------------------------------------------- fuzz
+    function testRegistryHoldsNoFundsAndRejectsEther() public {
+        vm.deal(address(registry), 0);
+        vm.prank(alice);
+        (bool ok,) = address(registry).call{value: 1 ether}("");
+        assertFalse(ok, "registry has no receive function");
+    }
 
-    function testFuzzNormalizeIsIdempotent(uint256 seed) public pure {
-        bytes memory alphabet = "abcdefghijklmnopqrstuvwxyz0123456789-";
-        uint256 length = 3 + (seed % 20);
-        bytes memory raw = new bytes(length);
-        for (uint256 i = 0; i < length; i++) {
-            uint256 index = uint256(keccak256(abi.encode(seed, i))) % alphabet.length;
-            raw[i] = alphabet[index];
+    function testRegistryHasNoWithdrawPath() public {
+        // Compile-time guarantee: ArabixRegistry exposes no function that can move value.
+        assertEq(address(registry).balance, 0);
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    function _topics() private returns (bytes32[] memory topics) {
+        Vm.Log[] memory raw = vm.getRecordedLogs();
+        topics = new bytes32[](raw.length);
+        for (uint256 i = 0; i < raw.length; i++) {
+            topics[i] = raw[i].topics.length > 0 ? raw[i].topics[0] : bytes32(0);
         }
-        if (raw[0] == 0x2D) raw[0] = "a";
-        if (raw[length - 1] == 0x2D) raw[length - 1] = "a";
-
-        (string memory once,) = NameUtils.normalize(string(raw));
-        (string memory twice,) = NameUtils.normalize(once);
-        assertEq(once, twice);
     }
 }

@@ -2,8 +2,10 @@
 pragma solidity 0.8.24;
 
 /// @title Arabix registry surface
-/// @notice Ownership, expiry and resolver pointers for .arabix names.
-/// @dev The registry is ERC-721 compatible; tokenId == labelhash of the normalized label.
+/// @notice Expiry, resolver pointer and authorization for .arabix names.
+/// @dev The registry holds no funds and is not itself an ERC-721. Ownership lives in
+///      ArabixNFT, payments flow through ArabixRegistrar into ArabixTreasury, and only the
+///      registrar may create or extend a record. tokenId == labelhash of the normalized label.
 interface IArabixRegistry {
     struct Record {
         address resolver;
@@ -14,14 +16,24 @@ interface IArabixRegistry {
     event Renewed(uint256 indexed tokenId, string label, uint64 expiry, uint256 paid);
     event ResolverChanged(uint256 indexed tokenId, address indexed resolver);
     event Reclaimed(uint256 indexed tokenId, string label, address indexed newOwner);
+    event RegistrarChanged(address indexed previousRegistrar, address indexed newRegistrar);
+    event ResolverContractChanged(address indexed previousResolver, address indexed newResolver);
+    event GracePeriodChanged(uint64 previousGracePeriod, uint64 newGracePeriod);
+    event MinLabelLengthChanged(uint256 previousMinLabelLength, uint256 newMinLabelLength);
 
     function available(string calldata label) external view returns (bool);
-    function register(string calldata label, address owner, address resolver, uint64 termYears)
-        external
-        payable
-        returns (uint256 tokenId);
-    function renew(string calldata label, uint64 termYears) external payable;
     function record(uint256 tokenId) external view returns (Record memory);
-    function setResolver(uint256 tokenId, address resolver) external;
     function labelOf(uint256 tokenId) external view returns (string memory);
+    function tokenIdOf(string calldata label) external pure returns (uint256);
+    function expired(uint256 tokenId) external view returns (bool);
+    function isActive(uint256 tokenId) external view returns (bool);
+    function isNameOperator(uint256 tokenId, address account) external view returns (bool);
+    function isAuthorizedForName(uint256 tokenId, address account) external view returns (bool);
+    function setResolver(uint256 tokenId, address resolver) external;
+    function create(string calldata normalizedLabel, address owner, address resolver, uint64 termYears, uint256 paid)
+        external
+        returns (uint256 tokenId);
+    function extend(string calldata normalizedLabel, uint64 termYears, uint256 paid) external returns (uint64 expiry);
+    function gracePeriod() external view returns (uint64);
+    function minLabelLength() external view returns (uint256);
 }

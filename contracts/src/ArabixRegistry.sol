@@ -1,115 +1,163 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
-import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
-import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
 
-import {IArabixPricing} from "./interfaces/IArabixPricing.sol";
+import {IArabixNFT} from "./interfaces/IArabixNFT.sol";
 import {IArabixRegistry} from "./interfaces/IArabixRegistry.sol";
+import {IArabixResolver} from "./interfaces/IArabixResolver.sol";
 import {NameUtils} from "./libraries/NameUtils.sol";
 
-/// @title Arabix Registry (skeleton)
-/// @notice Independent registry for the proprietary .arabix namespace.
-///         One ERC-721 token per name; tokenId is the keccak256 hash of the normalized label.
-/// @dev Implemented in this skeleton: normalization, registration, annual renewal, grace period,
-///      resolver pointer, transfer through ERC-721, treasury withdrawal.
-///      Not implemented: Arabic-script labels, resolver contracts, marketplace, auctions,
-///      reserved-name policy, upgradeability. See docs/architecture.md and docs/roadmap.md.
-contract ArabixRegistry is ERC721, Ownable2Step, ReentrancyGuard, IArabixRegistry {
-    using Strings for uint256;
-
+/// @title Arabix Registry
+/// @notice Independent registry for the proprietary .arabix namespace: expiry, grace period,
+///         resolver pointer and the authorization questions the resolver and the registrar ask.
+/// @dev The registry is the single authority for name lifecycle state. It holds no funds and
+///      mints nothing itself: ownership lives in ArabixNFT, and only the registrar configured
+///      here may create or extend a record.
+///
+///      Lifecycle: active (now <= expiry) -> grace (expiry < now <= expiry + gracePeriod) ->
+///      reclaimable (beyond grace). Resolution is only allowed while active; renewal is
+///      allowed while active or in grace; registration is allowed only when reclaimable or
+///      never registered.
+///
+///      Not implemented: Arabic-script labels, subdomains, reserved names, auctions,
+///      commit-reveal registration, upgradeability. See docs/architecture.md and docs/roadmap.md.
+contract ArabixRegistry is Ownable2Step, ReentrancyGuard, IArabixRegistry {
     uint64 public constant SECONDS_PER_YEAR = 365 days;
-    uint64 public constant GRACE_PERIOD = 30 days;
-    uint64 public constant MIN_YEARS = 1;
-    uint64 public constant MAX_YEARS = 10;
+    uint64 public constant MIN_TERM_YEARS = 1;
+    uint64 public constant MAX_TERM_YEARS = 10;
+    uint64 public constant DEFAULT_GRACE_PERIOD = 30 days;
+    uint64 public constant MAX_GRACE_PERIOD = 365 days;
+    uint256 public constant MAX_LABEL_LENGTH = 63;
 
-    IArabixPricing public pricing;
-    address public treasury;
+    /// @notice The ERC-721 that carries ownership. Fixed at construction.
+    IArabixNFT public immutable nft;
+
+    /// @notice The only address allowed to create and extend records (the registrar).
+    address public registrar;
+
+    /// @notice Canonical resolver contract whose records the registry clears on reclaim.
+    address public resolverContract;
+
+    /// @notice Grace window after expiry during which only renewal is allowed.
+    uint64 public gracePeriod = DEFAULT_GRACE_PERIOD;
+
+    /// @notice Minimum accepted label length. Never below the normalization floor of 3.
+    uint256 public minLabelLength = NameUtils.MIN_LABEL_LENGTH;
 
     mapping(uint256 tokenId => Record) private _records;
     mapping(uint256 tokenId => string) private _labels;
-    string private _baseTokenURI;
 
     error ZeroAddress();
-    error InvalidYears(uint64 termYears);
-    error PricingNotSet();
+    error NotRegistrar(address caller);
+    error InvalidTerm(uint64 termYears);
+    error NonCanonicalLabel();
+    error LabelTooShort(uint256 length, uint256 minimum);
     error NameUnavailable(string label);
     error NotRenewable(string label);
-    error Underpaid(uint256 required, uint256 sent);
     error NotAuthorized();
+    error InvalidGracePeriod(uint64 gracePeriod);
+    error InvalidMinLabelLength(uint256 minLabelLength);
+    error TermOverflow();
 
-    constructor(IArabixPricing pricing_, address treasury_, address initialOwner)
-        ERC721("Arabix Name Service", "ANS")
-        Ownable(initialOwner)
-    {
-        if (treasury_ == address(0)) revert ZeroAddress();
-        treasury = treasury_;
-        pricing = pricing_;
+    constructor(IArabixNFT nft_, address initialOwner) Ownable(initialOwner) {
+        if (address(nft_) == address(0)) revert ZeroAddress();
+        nft = nft_;
+    }
+
+    modifier onlyRegistrar() {
+        if (msg.sender != registrar) revert NotRegistrar(msg.sender);
+        _;
     }
 
     // ---------------------------------------------------------------------
-    // Registration
+    // Lifecycle writes (registrar only)
     // ---------------------------------------------------------------------
 
     /// @inheritdoc IArabixRegistry
-    function register(string calldata label, address owner_, address resolver_, uint64 termYears)
+    /// @dev Reclaim path: when the stored record is beyond expiry plus grace the old token is
+    ///      burned and the resolver records are cleared before the new record is written, so a
+    ///      new registrant never inherits the previous owner's targets or approvals.
+    function create(string calldata normalizedLabel, address owner_, address resolver_, uint64 termYears, uint256 paid)
         external
-        payable
+        onlyRegistrar
         nonReentrant
         returns (uint256 tokenId)
     {
         if (owner_ == address(0)) revert ZeroAddress();
-        if (address(pricing) == address(0)) revert PricingNotSet();
-        if (termYears < MIN_YEARS || termYears > MAX_YEARS) revert InvalidYears(termYears);
+        if (termYears < MIN_TERM_YEARS || termYears > MAX_TERM_YEARS) revert InvalidTerm(termYears);
 
-        (string memory normalized, bytes32 labelhash) = NameUtils.normalize(label);
+        (string memory normalized, bytes32 labelhash) = _requireCanonical(normalizedLabel);
+        if (bytes(normalized).length < minLabelLength) {
+            revert LabelTooShort(bytes(normalized).length, minLabelLength);
+        }
         tokenId = uint256(labelhash);
 
-        address currentOwner = _ownerOf(tokenId);
-        if (currentOwner != address(0)) {
-            if (!_expiredBeyondGrace(_records[tokenId])) revert NameUnavailable(normalized);
-            // The previous owner lost the name after expiry + grace: burn and reissue.
-            _burn(tokenId);
+        if (nft.exists(tokenId)) {
+            if (!_expiredBeyondGrace(tokenId)) revert NameUnavailable(normalized);
+            nft.burn(tokenId);
+            _clearResolverRecords(tokenId);
             emit Reclaimed(tokenId, normalized, owner_);
         }
 
-        uint256 total = pricing.price(normalized, termYears);
-        if (msg.value < total) revert Underpaid(total, msg.value);
-
-        uint64 expiry = uint64(block.timestamp) + termYears * SECONDS_PER_YEAR;
+        uint64 expiry = _addYears(uint64(block.timestamp), termYears);
         _records[tokenId] = Record({resolver: resolver_, expiry: expiry});
         _labels[tokenId] = normalized;
 
-        _safeMint(owner_, tokenId);
-        emit Registered(tokenId, normalized, owner_, expiry, total);
+        nft.mint(owner_, tokenId);
 
-        _refundExcess(msg.value - total);
+        emit Registered(tokenId, normalized, owner_, expiry, paid);
     }
 
     /// @inheritdoc IArabixRegistry
-    function renew(string calldata label, uint64 termYears) external payable nonReentrant {
-        if (address(pricing) == address(0)) revert PricingNotSet();
-        if (termYears < MIN_YEARS || termYears > MAX_YEARS) revert InvalidYears(termYears);
+    /// @dev Renewal extends the stored expiry when it is still in the future and restarts from
+    ///      `block.timestamp` when the name is in grace, so a name cannot be kept alive cheaply
+    ///      by renewing at the last moment of the grace window.
+    function extend(string calldata normalizedLabel, uint64 termYears, uint256 paid)
+        external
+        onlyRegistrar
+        nonReentrant
+        returns (uint64 expiry)
+    {
+        if (termYears < MIN_TERM_YEARS || termYears > MAX_TERM_YEARS) revert InvalidTerm(termYears);
 
-        (string memory normalized, bytes32 labelhash) = NameUtils.normalize(label);
+        (string memory normalized, bytes32 labelhash) = _requireCanonical(normalizedLabel);
         uint256 tokenId = uint256(labelhash);
 
-        if (_ownerOf(tokenId) == address(0)) revert NotRenewable(normalized);
-        Record storage stored = _records[tokenId];
-        if (_expiredBeyondGrace(stored)) revert NotRenewable(normalized);
+        if (!nft.exists(tokenId)) revert NotRenewable(normalized);
+        if (_expiredBeyondGrace(tokenId)) revert NotRenewable(normalized);
 
-        uint256 total = pricing.price(normalized, termYears);
-        if (msg.value < total) revert Underpaid(total, msg.value);
+        uint64 storedExpiry = _records[tokenId].expiry;
+        uint64 base = storedExpiry > block.timestamp ? storedExpiry : uint64(block.timestamp);
+        expiry = _addYears(base, termYears);
+        _records[tokenId].expiry = expiry;
 
-        // Renewing during the grace period restarts from now, not from the stale expiry.
-        uint64 base = stored.expiry > block.timestamp ? stored.expiry : uint64(block.timestamp);
-        stored.expiry = base + termYears * SECONDS_PER_YEAR;
+        emit Renewed(tokenId, normalized, expiry, paid);
+    }
 
-        emit Renewed(tokenId, normalized, stored.expiry, total);
-        _refundExcess(msg.value - total);
+    // ---------------------------------------------------------------------
+    // Records
+    // ---------------------------------------------------------------------
+
+    /// @inheritdoc IArabixRegistry
+    /// @dev Only a live name controlled by the caller may repoint its resolver. When the name
+    ///      moves away from the canonical resolver, that resolver's records are cleared so an
+    ///      orphaned record set cannot keep resolving.
+    function setResolver(uint256 tokenId, address resolver_) external nonReentrant {
+        if (!isActive(tokenId) || !isNameOperator(tokenId, msg.sender)) revert NotAuthorized();
+
+        address previous = _records[tokenId].resolver;
+        if (previous == resolver_) return;
+
+        _records[tokenId].resolver = resolver_;
+
+        if (previous != address(0) && previous == resolverContract) {
+            IArabixResolver(previous).clear(bytes32(tokenId));
+        }
+
+        emit ResolverChanged(tokenId, resolver_);
     }
 
     // ---------------------------------------------------------------------
@@ -117,11 +165,11 @@ contract ArabixRegistry is ERC721, Ownable2Step, ReentrancyGuard, IArabixRegistr
     // ---------------------------------------------------------------------
 
     /// @inheritdoc IArabixRegistry
-    function available(string calldata label) external view returns (bool) {
+    function available(string calldata label) public view returns (bool) {
         (, bytes32 labelhash) = NameUtils.normalize(label);
         uint256 tokenId = uint256(labelhash);
-        if (_ownerOf(tokenId) == address(0)) return true;
-        return _expiredBeyondGrace(_records[tokenId]);
+        if (!nft.exists(tokenId)) return true;
+        return _expiredBeyondGrace(tokenId);
     }
 
     /// @inheritdoc IArabixRegistry
@@ -134,78 +182,99 @@ contract ArabixRegistry is ERC721, Ownable2Step, ReentrancyGuard, IArabixRegistr
         return _labels[tokenId];
     }
 
-    /// @notice True when the name is past expiry plus the grace period.
-    function expired(uint256 tokenId) public view returns (bool) {
-        return _expiredBeyondGrace(_records[tokenId]);
-    }
-
-    /// @notice tokenId for a label, without reverting on invalid input only through normalize().
+    /// @inheritdoc IArabixRegistry
     function tokenIdOf(string calldata label) external pure returns (uint256) {
         (, bytes32 labelhash) = NameUtils.normalize(label);
         return uint256(labelhash);
     }
 
-    // ---------------------------------------------------------------------
-    // Records
-    // ---------------------------------------------------------------------
+    /// @notice True when the name is past expiry plus the grace period.
+    function expired(uint256 tokenId) public view returns (bool) {
+        return _expiredBeyondGrace(tokenId);
+    }
 
-    /// @inheritdoc IArabixRegistry
-    function setResolver(uint256 tokenId, address resolver) external {
-        address currentOwner = _ownerOf(tokenId);
-        if (currentOwner == address(0)) revert NotAuthorized();
-        if (
-            msg.sender != currentOwner && getApproved(tokenId) != msg.sender
-                && !isApprovedForAll(currentOwner, msg.sender)
-        ) {
-            revert NotAuthorized();
-        }
-        _records[tokenId].resolver = resolver;
-        emit ResolverChanged(tokenId, resolver);
+    /// @notice True while the name exists and has not reached its expiry timestamp.
+    /// @dev Resolution and resolver writes are gated on this. Grace keeps renewal open but
+    ///      deliberately does not keep resolution alive.
+    function isActive(uint256 tokenId) public view returns (bool) {
+        if (!nft.exists(tokenId)) return false;
+        uint64 expiry = _records[tokenId].expiry;
+        return expiry != 0 && block.timestamp <= expiry;
+    }
+
+    /// @notice True when the account is the current owner or an ERC-721 approved operator.
+    /// @dev Ownership-agnostic of expiry: used for renewal, which is allowed during grace.
+    function isNameOperator(uint256 tokenId, address account) public view returns (bool) {
+        if (account == address(0)) return false;
+        if (!nft.exists(tokenId)) return false;
+        address currentOwner = nft.ownerOf(tokenId);
+        if (currentOwner == account) return true;
+        if (nft.getApproved(tokenId) == account) return true;
+        return nft.isApprovedForAll(currentOwner, account);
+    }
+
+    /// @notice True when the account may write resolver records for a live name.
+    function isAuthorizedForName(uint256 tokenId, address account) external view returns (bool) {
+        return isActive(tokenId) && isNameOperator(tokenId, account);
     }
 
     // ---------------------------------------------------------------------
     // Admin
     // ---------------------------------------------------------------------
 
-    function setPricing(IArabixPricing newPricing) external onlyOwner {
-        pricing = newPricing;
+    /// @notice Set the registrar allowed to create and extend records.
+    function setRegistrar(address newRegistrar) external onlyOwner {
+        if (newRegistrar == address(0)) revert ZeroAddress();
+        emit RegistrarChanged(registrar, newRegistrar);
+        registrar = newRegistrar;
     }
 
-    function setTreasury(address newTreasury) external onlyOwner {
-        if (newTreasury == address(0)) revert ZeroAddress();
-        treasury = newTreasury;
+    /// @notice Set the canonical resolver whose records are cleared on reclaim.
+    function setResolverContract(address newResolver) external onlyOwner {
+        emit ResolverContractChanged(resolverContract, newResolver);
+        resolverContract = newResolver;
     }
 
-    function setBaseURI(string calldata baseURI) external onlyOwner {
-        _baseTokenURI = baseURI;
+    /// @notice Set the grace window. Bounded to one year.
+    function setGracePeriod(uint64 newGracePeriod) external onlyOwner {
+        if (newGracePeriod > MAX_GRACE_PERIOD) revert InvalidGracePeriod(newGracePeriod);
+        emit GracePeriodChanged(gracePeriod, newGracePeriod);
+        gracePeriod = newGracePeriod;
     }
 
-    /// @notice Sweeps accrued registration fees to the treasury.
-    function withdraw() external nonReentrant onlyOwner {
-        uint256 balance = address(this).balance;
-        if (balance == 0) return;
-        (bool ok,) = treasury.call{value: balance}("");
-        require(ok, "withdraw failed");
+    /// @notice Set the minimum label length. Bounded by the normalization floor and the byte cap.
+    function setMinLabelLength(uint256 newMinLabelLength) external onlyOwner {
+        if (newMinLabelLength < NameUtils.MIN_LABEL_LENGTH || newMinLabelLength > MAX_LABEL_LENGTH) {
+            revert InvalidMinLabelLength(newMinLabelLength);
+        }
+        emit MinLabelLengthChanged(minLabelLength, newMinLabelLength);
+        minLabelLength = newMinLabelLength;
     }
 
     // ---------------------------------------------------------------------
     // Internal
     // ---------------------------------------------------------------------
 
-    function _expiredBeyondGrace(Record memory stored) private view returns (bool) {
-        if (stored.expiry == 0) return false;
-        return block.timestamp > uint256(stored.expiry) + GRACE_PERIOD;
+    function _requireCanonical(string memory label) private pure returns (string memory normalized, bytes32 labelhash) {
+        (normalized, labelhash) = NameUtils.normalize(label);
+        if (keccak256(bytes(normalized)) != keccak256(bytes(label))) revert NonCanonicalLabel();
     }
 
-    function _refundExcess(uint256 amount) private {
-        if (amount == 0) return;
-        (bool ok,) = msg.sender.call{value: amount}("");
-        require(ok, "refund failed");
+    function _expiredBeyondGrace(uint256 tokenId) private view returns (bool) {
+        uint64 expiry = _records[tokenId].expiry;
+        if (expiry == 0) return false;
+        return block.timestamp > uint256(expiry) + gracePeriod;
     }
 
-    function tokenURI(uint256 tokenId) public view override returns (string memory) {
-        _requireOwned(tokenId);
-        if (bytes(_baseTokenURI).length == 0) return "";
-        return string.concat(_baseTokenURI, tokenId.toString());
+    function _addYears(uint64 base, uint64 term) private pure returns (uint64) {
+        uint256 sum = uint256(base) + uint256(term) * SECONDS_PER_YEAR;
+        if (sum > type(uint64).max) revert TermOverflow();
+        return uint64(sum);
+    }
+
+    function _clearResolverRecords(uint256 tokenId) private {
+        address resolver = resolverContract;
+        if (resolver == address(0)) return;
+        IArabixResolver(resolver).clear(bytes32(tokenId));
     }
 }
