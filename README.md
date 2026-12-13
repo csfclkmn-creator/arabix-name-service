@@ -73,7 +73,7 @@ git submodule update --init --recursive
 | TypeScript typecheck | `npm run typecheck` | pass for `@arabix/web`, `@arabix/indexer`, `@arabix/gateway` |
 | Frontend production build | `npm run build -w @arabix/web` | pass (compiles and prerenders `/` and `/_not-found`) |
 | SQL schema | `psql -f db/schema.sql` | not run, no PostgreSQL instance in this environment |
-| CI on GitHub Actions | [`ci` workflow](https://github.com/csfclkmn-creator/arabix-name-service/actions/runs/49051299337) | pass: `contracts (forge)` and `typescript (typecheck)` jobs both succeeded |
+| CI on GitHub Actions | [`ci` workflow](https://github.com/csfclkmn-creator/arabix-name-service/actions/runs/49052220242) | pass: `contracts (forge)` (format, build, test) and `typescript (typecheck)` (npm ci, typecheck, web build) jobs both succeeded |
 
 Not run, and therefore not claimed: any deployment, any testnet transaction, indexer
 execution against a live chain, gateway request handling, browser rendering of the UI, and
@@ -104,7 +104,7 @@ registration, subdomains, upgradeability. The reasons are in
 
 - [`docs/architecture.md`](docs/architecture.md) — system design, lifecycle, Web2 gateway, decisions
 - [`docs/data-model.md`](docs/data-model.md) — on-chain structs, events, SQL tables
-- [`docs/threat-model.md`](docs/threat-model.md) — defensive threat model, 24 threats, open risks
+- [`docs/threat-model.md`](docs/threat-model.md) — defensive threat model, 26 threats, open risks
 - [`docs/roadmap.md`](docs/roadmap.md) — phases with exit criteria and the mainnet gate
 - [`docs/dependencies.md`](docs/dependencies.md) — dependency inventory with licences
 

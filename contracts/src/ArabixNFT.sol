@@ -49,6 +49,9 @@ contract ArabixNFT is ERC721, Ownable2Step {
     }
 
     /// @notice Mint one name token. Registry only.
+    /// @dev Deliberately `_mint`, not `_safeMint`: a receiver callback inside registration
+    ///      would add a reentrancy surface to the money path for no benefit, since a name can
+    ///      always be transferred with `safeTransferFrom` afterwards.
     function mint(address to, uint256 tokenId) external onlyRegistry {
         _mint(to, tokenId);
     }

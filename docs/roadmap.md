@@ -24,21 +24,27 @@ Exit criteria:
 
 - Reserved-label list committed before public registration.
 - Commit-reveal or a private order flow for premium registrations (T-01).
-- Events carry enough data for the indexer without extra reads.
-- Property tests for expiry, grace and reclaim over long time ranges.
-- Gas report published; `forge snapshot` committed.
+- Events carry enough data for the indexer without extra reads. *(done: same registry
+  signatures, plus treasury, oracle and resolver events)*
+- Property tests for expiry, grace and reclaim over long time ranges. *(partly done: a
+  handler-driven invariant suite covers register, renew, transfer, record writes and time
+  travel; branch coverage and long-range fuzzing are still open)*
+- Gas report published; `forge snapshot` committed. *(not done)*
 
 Exit criteria: full branch coverage on `ArabixRegistry`, gas report reviewed, no `TODO` left
 in `contracts/src`.
 
 ## Phase 2: resolvers
 
-- `ArabixResolver` implementing `addr`, `contenthash` and `text`.
-- Ownership re-check on every write (T-07).
-- Per-name resolver migration that the owner initiates and can reverse.
-- Tests: transfer revokes the seller's write access; records survive a transfer.
+- `ArabixResolver` implementing `addr`, `contenthash`, `text` and `metadata`. *(done)*
+- Ownership re-check on every write (T-07). *(done: every write asks the registry, and every
+  read is gated on the name being active)*
+- Per-name resolver migration that the owner initiates and can reverse. *(partly done: the
+  owner can repoint `record.resolver` and the canonical resolver's records are cleared when
+  they do; a migration UI is open)*
+- Tests: transfer revokes the seller's write access; records survive a transfer. *(done)*
 
-Exit criteria: resolver tests green, threat T-07 closed.
+Exit criteria: resolver tests green *(done)*, threat T-07 closed *(done)*.
 
 ## Phase 3: frontend
 
