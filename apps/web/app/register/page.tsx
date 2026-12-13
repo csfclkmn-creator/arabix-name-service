@@ -24,10 +24,9 @@ import {
   useWiring,
 } from "../../lib/hooks";
 import { STATE_LABELS, STATE_TONES, isRegistrable, projectedExpiry } from "../../lib/state";
+import { defaultRail, railReady, type Rail } from "../../lib/token-rail";
 import { useTwoStepWrite } from "../../lib/two-step";
 import { useWriteFlow } from "../../lib/write";
-
-type Rail = "token" | "eth";
 
 function RegisterView() {
   const params = useSearchParams();
@@ -49,7 +48,7 @@ function RegisterView() {
   const [selected, setSelected] = useState<Rail | null>(null);
   // While the rail is still loading, stay on the token rail with the button disabled: falling
   // back to ETH on `undefined` would let a click go to the wrong rail for a frame.
-  const activeRail: Rail = selected ?? (rail.data === null ? "eth" : "token");
+  const activeRail: Rail = selected ?? defaultRail(rail.data);
 
   const ethFlow = useWriteFlow();
   const tokenPayment = useTwoStepWrite();
@@ -75,7 +74,7 @@ function RegisterView() {
   const tokenAmount = tokenPrice.data?.amount ?? null;
   const needsApproval =
     tokenAmount !== null && allowance.data !== undefined && allowance.data < tokenAmount;
-  const tokenReady = rail.data !== null && rail.data !== undefined && tokenAmount !== null;
+  const tokenReady = railReady(rail.data, tokenAmount);
 
   const canSendEth =
     isConnected &&

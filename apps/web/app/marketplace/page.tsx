@@ -23,6 +23,7 @@ import {
   useTokenAllowance,
   useTokenBalance,
   useTokenRail,
+  useWiring,
   type SaleRow,
 } from "../../lib/hooks";
 import { useTwoStepWrite } from "../../lib/two-step";
@@ -62,6 +63,7 @@ function MarketplaceView() {
   const sales = useRecentSales(5);
   const mine = useMyDomains(address);
   const chainTime = useChainTime();
+  const wiring = useWiring();
 
   const [chosenTokenId, setChosenTokenId] = useState<string>("");
   const [priceText, setPriceText] = useState("");
@@ -112,9 +114,17 @@ function MarketplaceView() {
     const wanted = now + BigInt(deadlineDays) * 86400n;
     const expiresAt = wanted > chosen.expiry ? chosen.expiry : wanted;
 
+    const nftAddress = wiring.wiring?.nft ?? null;
+    if (nftAddress === null) {
+      setFormError("تعذّر قراءة عنوان عقد الـ NFT من السجل.");
+      return;
+    }
+
     void listing.run(
       {
-        address: marketplace,
+        // The approval belongs to the NFT contract, not the marketplace: sending it to the
+        // marketplace would call a function that does not exist there.
+        address: nftAddress,
         abi: nftAbi,
         functionName: "approve",
         args: [marketplace, chosen.tokenId],
@@ -287,7 +297,13 @@ function MarketplaceView() {
                 <button
                   className="btn btn-primary"
                   type="submit"
-                  disabled={listing.busy || chosen === null || rail.data === null || rail.data === undefined}
+                  disabled={
+                    listing.busy ||
+                    chosen === null ||
+                    rail.data === null ||
+                    rail.data === undefined ||
+                    wiring.wiring?.nft === null
+                  }
                 >
                   {listing.busy ? "جارٍ التنفيذ…" : "اعرض للبيع"}
                 </button>

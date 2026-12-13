@@ -24,12 +24,11 @@ import {
   useWiring,
 } from "../../../lib/hooks";
 import { STATE_LABELS, STATE_TONES, graceEndsAt, isRenewable, projectedExpiry } from "../../../lib/state";
+import { defaultRail, type Rail } from "../../../lib/token-rail";
 import { useTwoStepWrite } from "../../../lib/two-step";
 import { useWriteFlow } from "../../../lib/write";
 
 const TERMS = [1, 2, 3, 5, 10] as const;
-
-type Rail = "token" | "eth";
 
 function RenewView() {
   const params = useSearchParams();
@@ -50,9 +49,7 @@ function RenewView() {
   const allowance = useTokenAllowance(rail.data?.token ?? null, address, rail.data?.treasury ?? null);
 
   const [selected, setSelected] = useState<Rail | null>(null);
-  // While the rail is still loading, stay on the token rail with the button disabled: falling
-  // back to ETH on `undefined` would let a click go to the wrong rail for a frame.
-  const activeRail: Rail = selected ?? (rail.data === null ? "eth" : "token");
+  const activeRail: Rail = selected ?? defaultRail(rail.data);
 
   const ethFlow = useWriteFlow();
   const tokenPayment = useTwoStepWrite();

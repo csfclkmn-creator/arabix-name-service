@@ -212,7 +212,11 @@ try {
   await waitConfirmed();
   await page.waitForTimeout(3200);
   const afterCancel = await page.locator("body").innerText();
-  record("cancel the listing → it leaves the board", !afterCancel.includes("120 USDC"));
+  // The board must be empty; the history table keeps the listing event, which is correct.
+  record(
+    "cancel the listing → it leaves the board",
+    afterCancel.includes("لا توجد قوائم على هذا العقد") && !afterCancel.includes("إلغاء العرض"),
+  );
   await page.screenshot({ path: join(outDir, "w6-cancelled.png"), fullPage: true });
 
   // 9. Wallet rejection is reported as a cancellation, and nothing is written.
