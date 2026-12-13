@@ -64,15 +64,15 @@ Trust split:
 | `ArabixPriceOracle` | per-year price schedule | no: it never touches funds or state |
 | `ArabixTreasury` | accrued fees | no, and it cannot touch names |
 | `ArabixTokenTreasury` | accrued ERC-20 fees, per-token accounting | no, and it cannot touch names |
-| `ArabixRoles` | which addresses hold the operator and treasurer roles | no: it answers two questions and holds nothing |
+| `ArabixRoles` | which addresses may withdraw fees | no: it answers one question and holds nothing |
 | `TimelockController` (owner) | every owner-gated power, behind a delay | no: it can change who may mint, never which name belongs to whom |
 | `ArabixResolver` | records (address, contenthash, text, metadata) | no, only the name's operator writes |
 | Indexer + Postgres | a cache of chain state | no |
 | Gateway | HTTP/TLS termination, chain reads, IPFS fetching | no |
 | Frontend | unsigned transaction building | no |
 
-Administration is split in three tiers — a timelock owned by a multisig for sensitive changes,
-an operator role for policy, a treasurer role for withdrawals — and documented in
+Administration is split in two scopes — a timelock owned by a multisig for every policy change,
+and a treasury role for withdrawals — and documented in
 [`docs/admin.md`](admin.md), including the powers that deliberately do not exist.
 
 The chain is the only source of truth for ownership and expiry. Every off-chain component

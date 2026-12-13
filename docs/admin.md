@@ -7,25 +7,35 @@ The admin surface answers one question honestly: *who can change what, and how w
 know?* Everything below is enforced by a contract or produced by a contract read, and the panel
 is a view over that — not a second source of authority.
 
-## 1. The three tiers
+## 1. The two scopes
 
-| Tier | Held by | Enforced by | Delay |
+| Scope | Held by | Enforced by | Delay |
 | --- | --- | --- | --- |
-| Sensitive | the owner of each contract, in production a `TimelockController` whose proposer is a multisig | `onlyOwner` in the contract | the timelock's `minDelay`, before execution |
-| Operational | addresses holding the operator role in `ArabixRoles` | `onlyOwnerOrOperator` in the contract | none; bounded by the function's own limits |
-| Treasury | addresses holding the treasurer role in `ArabixRoles` | `onlyOwnerOrTreasurer` in the contract | none; bounded by the balance held |
+| Policy | the owner of each contract, in production a `TimelockController` whose proposer is a multisig | `onlyOwner` in the contract | the timelock's `minDelay`, before execution |
+| Treasury | addresses holding the treasury role in `ArabixRoles` | `onlyOwnerOrTreasurer` in the two treasuries | none; bounded by the balance each treasury holds |
 
-The owner keeps every power a role has. A role only adds callers; it never widens what a function
-does. Revoking a role takes effect immediately, and repointing a contract's role set to the zero
-address switches delegation off entirely.
+There is deliberately **no operator role**. An earlier draft had one, with immediate power over the
+grace window, the minimum label length, both price schedules and the marketplace fee. That is the
+wrong trade: those are exactly the changes a timelock exists to slow down, and a delegated key that
+can re-price the namespace in one transaction undoes the property the timelock was added for. So
+every policy setter is owner-gated, which in production means scheduled, published and delayed.
 
-### Why two roles and not one
+The treasury scope is separate because money is different from policy: a withdrawal is not
+recoverable and it cannot be reviewed before it lands, while a price change is visible to every
+user before they pay it. Keeping the two apart means a compromised treasury key cannot change what
+the protocol charges, and a compromised policy path cannot move a balance.
 
-An operator changes policy: the grace window, the minimum label length, the price schedules, the
-marketplace fee within its cap. A treasurer moves money out of the treasuries. Those are different
-kinds of damage: a wrong price is recoverable and visible to every user before they pay, while a
-withdrawal is not recoverable at all. Keeping them apart means a compromised operator key cannot
-drain the treasury, and a compromised treasurer key cannot change who may mint a name.
+The owner keeps every power the treasury role has, and a role never widens what a function does.
+Revoking the treasury role takes effect immediately, and repointing a treasury's role set to the
+zero address switches delegation off entirely.
+
+### Putting withdrawals behind the timelock too
+
+A deployment that wants every power delayed does two things, and neither needs a contract change:
+own both treasuries with the timelock, and never grant the treasury role to an address that is not
+the timelock itself. Withdrawals then become ordinary timelocked operations. This is the
+recommended production configuration; the immediate treasury role exists so an operator can settle
+a payout without waiting a day, and it is a choice, not a default that the code makes for you.
 
 ## 2. Every administrative power
 
@@ -37,18 +47,18 @@ stays in step with the contracts' gate names.
 | `ArabixRegistry` | `setRegistrar` | owner | address only | who may create, extend and reclaim records |
 | `ArabixRegistry` | `setResolverContract` | owner | address only | which resolver is cleared when a lapsed name is reclaimed |
 | `ArabixRegistry` | `setRoles` | owner | address only | whether delegation is honoured |
-| `ArabixRegistry` | `setGracePeriod` | operator | at most 365 days | how long a lapsed name stays renewable |
-| `ArabixRegistry` | `setMinLabelLength` | operator | 3 to 63 characters | shortest label accepted |
-| `ArabixPriceOracle` | `setTierPrices`, `setLengthPrice` | operator | any wei amount | native price per year |
-| `ArabixUSDPriceOracle` | `setTierPrices`, `setLengthPrice` | operator | any amount in token base units | USDC price per year |
-| `ArabixMarketplace` | `setFeeBps` | operator | at most 1000 bps, and never raises a frozen listing fee | marketplace fee on new listings |
+| `ArabixRegistry` | `setGracePeriod` | owner (timelocked) | at most 365 days | how long a lapsed name stays renewable |
+| `ArabixRegistry` | `setMinLabelLength` | owner (timelocked) | 3 to 63 characters | shortest label accepted |
+| `ArabixPriceOracle` | `setTierPrices`, `setLengthPrice` | owner (timelocked) | any wei amount | native price per year |
+| `ArabixUSDPriceOracle` | `setTierPrices`, `setLengthPrice` | owner (timelocked) | any amount in token base units | USDC price per year |
+| `ArabixMarketplace` | `setFeeBps` | owner (timelocked) | at most 1000 bps, and never raises a frozen listing fee | marketplace fee on new listings |
 | `ArabixTreasury` | `withdraw`, `withdrawAll` | treasurer | at most the balance held | moves native fees out |
 | `ArabixTokenTreasury` | `withdrawToken` | treasurer | at most the accounted balance per token | moves token fees out |
 | `ArabixTokenTreasury` | `sweep` | treasurer | only the balance above the accounting | recovers uncredited transfers |
 | `ArabixTokenTreasury` | `setTokenAllowed`, `setCollector` | owner | address and flag | which tokens are accepted, who may deposit |
 | `ArabixRegistrar` | `setTokenRail`, `setTreasury`, `setPriceOracle` | owner | addresses | where fees go, which oracle quotes |
 | `ArabixNFT` | `setRegistry` | owner | address | who may mint and burn name tokens |
-| `ArabixRoles` | `grantOperator`, `revokeOperator`, `grantTreasurer`, `revokeTreasurer` | owner | at most 32 holders per role | who holds a delegated role |
+| `ArabixRoles` | `grantTreasurer`, `revokeTreasurer` | owner | at most 32 holders | who may withdraw fees |
 
 ## 3. What no key can do
 
@@ -64,8 +74,9 @@ These are the properties a reviewer should check first, and each one has a test 
   hold the line: even the owner of the NFT and the registry cannot move a live name.
 - **No off-chain authority.** The panel is read-only. The server holds no key and exposes no
   administrative action, so there is no out-of-band power that would need auditing.
-- **No silent escalation.** An operator cannot grant itself a role; role membership is owner-only,
-  and the owner is the timelock.
+- **No silent escalation.** A treasury holder cannot grant itself anything; role membership is
+  owner-only, and the owner is the timelock. No delegated role reaches a policy setter, so no
+  delegated key can change a price, a fee, the grace window or the minimum label length.
 
 ## 4. Multisig and timelock
 
@@ -113,8 +124,8 @@ exist.
 | `/admin/names` | one name, answered entirely by contract reads, plus its indexed history |
 | `/admin/access` | role holders, timelock delay, multisig shape, every scheduled operation with its state, the powers table, the limits, and what the audit trail does and does not cover |
 
-Access: the panel opens for an address that holds the operator role, the treasurer role, or a
-share in the multisig that proposes to the timelock. Everyone else gets a refusal that names the
+Access: the panel opens for an address that holds the treasury role or a share in the multisig
+that proposes to the timelock. Everyone else gets a refusal that names the
 check that was run. All the underlying numbers are public chain data; the gate is about who is
 being shown an operations view, not about hiding the chain.
 
@@ -127,6 +138,10 @@ Every card carries a label, and the distinction is the point:
 - **Indexed** — derived from contract logs, with the block range it was scanned from and the
   number of confirmations behind it: name counts, renewal statistics, revenue, marketplace
   volume, the event monitor.
+
+The expired total is the one count worth naming precisely: it is *past expiry*, which is in grace
+plus reclaimable, and the two buckets are shown beside it. The registry's own `expired()` is
+narrower — past expiry *and* past grace — and the card that shows that bucket says so.
 
 Counts cannot be confirmed by a single call — the NFT is not enumerable and the registry keeps no
 counter — so they are indexed by construction, and the panel says so. To keep the indexed numbers
@@ -164,8 +179,8 @@ node scripts/e2e-admin.mjs --base http://127.0.0.1:3100 --out /downloads/shots-a
 
 The local chain deploys a 2-of-3 `MockMultisig`, a timelock with an hour's delay, and an
 `ArabixRoles` owned by that timelock. All wiring travels through `schedule` → delay → `execute`,
-which is why the seed script jumps chain time once. It grants the operator role to one account and
-the treasurer role to another, and leaves one proposal pending so the panel has a real scheduled
+which is why the seed script jumps chain time once. It grants the treasury role to one account
+and leaves one proposal pending so the panel has a real scheduled
 change to display.
 
 ## 9. Not implemented
