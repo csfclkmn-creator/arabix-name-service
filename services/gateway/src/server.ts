@@ -39,7 +39,7 @@ export function buildServer(pool: Pool, config: GatewayConfig): FastifyInstance 
     const label = parseLabel(request.params.label);
     if (!label) return reply.code(400).send({ error: "invalid-label" });
 
-    const resolution = await resolveLabel(pool, label, config.GRACE_PERIOD_DAYS);
+    const resolution = await resolveLabel(pool, label);
     switch (resolution.kind) {
       case "unknown":
         return reply.code(404).send({ error: "name-not-registered", label });

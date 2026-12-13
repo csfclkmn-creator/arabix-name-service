@@ -18,12 +18,13 @@ export function parseLabel(raw: string): string | null {
   return LABEL_PATTERN.test(candidate) ? candidate : null;
 }
 
-export async function resolveLabel(
-  pool: Pool,
-  label: string,
-  gracePeriodDays: number,
-  now: Date = new Date(),
-): Promise<Resolution> {
+/**
+ * Resolution stops at expiry, not at the end of grace. The grace window only keeps renewal open
+ * for the owner (see docs/architecture.md, "Resolution stops at expiry"): an unpaid name must not
+ * keep serving a target, which is also what `ArabixResolver` enforces on chain by gating every
+ * read on `registry.isActive`.
+ */
+export async function resolveLabel(pool: Pool, label: string, now: Date = new Date()): Promise<Resolution> {
   const name = await pool.query<{ expiry: Date; codec: string | null; hash: string | null }>(
     `SELECT n.expiry, c.codec, c.hash
        FROM names n
@@ -36,8 +37,7 @@ export async function resolveLabel(
   if (!row) return { kind: "unknown", label };
 
   const expiry = new Date(row.expiry);
-  const graceEnds = new Date(expiry.getTime() + gracePeriodDays * 24 * 60 * 60 * 1000);
-  if (now > graceEnds) return { kind: "expired", label, expiry };
+  if (now > expiry) return { kind: "expired", label, expiry };
 
   if (!row.codec || !row.hash) return { kind: "no-content", label };
   return { kind: "ok", label, codec: row.codec, hash: row.hash, expiry };
