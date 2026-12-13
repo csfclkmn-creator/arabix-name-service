@@ -26,6 +26,7 @@ funds are used, no mainnet RPC is configured, and no key material exists in the 
 | Web2 gateway (`services/gateway`) | implemented: wildcard routing, chain-authoritative resolution, IPFS serving, forwarding, safe pages; tested against a local chain, no deployment |
 | Indexer | skeleton, no deployment |
 | Database schema | written, not applied |
+| Base Sepolia deployment | scripts, env template, verification, database and monitoring runbooks prepared and rehearsed on a local chain; **not broadcast** (`docs/deployment-base-sepolia.md`) |
 
 ## Stack
 
@@ -78,20 +79,21 @@ git submodule update --init --recursive
 | --- | --- | --- |
 | Contract compile | `cd contracts && forge build` | pass (solc 0.8.24, cancun, optimizer on) |
 | Format | `cd contracts && forge fmt --check` | pass |
-| Contract tests | `cd contracts && forge test` | pass, 197 of 197 (12 suites plus an invariant suite) |
+| Contract tests | `cd contracts && forge test` | pass, 264 of 264 (20 suites, including two invariant suites) |
 | Resolution SDK unit tests | `npm test -w @arabix/resolution` | pass, 71 of 71 |
 | Resolution SDK integration tests | `npm run test:integration -w @arabix/resolution` | pass, 19 of 19 (local anvil, real contracts, in-memory IPFS) |
 | TypeScript typecheck | `npm run typecheck` | pass for `@arabix/web`, `@arabix/indexer`, `@arabix/gateway`, `@arabix/resolution` |
-| Frontend production build | `npm run build -w @arabix/web` | pass (compiles and prerenders 11 routes) |
+| Frontend production build | `npm run build -w @arabix/web` | pass (16 routes; one warning from viem's optional `mppx/client` import, unrelated to this code) |
 | Frontend lint | `npm run lint -w @arabix/web` | pass (oxlint, warnings are errors) |
-| Frontend unit tests | `npm test -w @arabix/web` | pass, 53 of 53 |
-| Frontend unit tests | `npm test -w @arabix/web` | pass, 45 of 45 |
+| Frontend unit tests | `npm test -w @arabix/web` | pass, 117 of 117 (includes the route handler for the protected diagnostics endpoint) |
 | Frontend against real contracts | `node apps/web/scripts/dev-chain.mjs` + `scripts/screenshots.mjs` | 17 states captured in Chrome with an injected test wallet, 0 console errors |
 | Gateway lint | `npm run lint -w @arabix/gateway` | pass (oxlint, warnings are errors) |
 | Gateway unit tests | `npm test -w @arabix/gateway` | pass, 114 of 114 (no chain, no network) |
 | Gateway integration tests | `npm run test:integration -w @arabix/gateway` | pass, 10 of 10 (local anvil, real contracts, real IPFS bytes over HTTP) |
+| Indexer unit tests | `npm test -w @arabix/indexer` | pass, 14 of 14 (fake pool, fake chain; no database, no network) |
 | SQL schema | `psql -f db/schema.sql` | not run, no PostgreSQL instance in this environment |
-| CI on GitHub Actions | [`ci` workflow](https://github.com/csfclkmn-creator/arabix-name-service/actions/runs/49052220242) | pass: `contracts (forge)` (format, build, test) and `typescript (typecheck)` (npm ci, typecheck, web build) jobs both succeeded |
+| Deployment rehearsal | `anvil` + `Deploy.s.sol` + `CheckDeployment.s.sol` + `DeployGovernance.s.sol` | pass locally: deploy, wiring checks, timelock handover through schedule → delay → execute, re-verified with the timelock as owner |
+| CI on GitHub Actions | [`ci` workflow](https://github.com/csfclkmn-creator/arabix-name-service/actions) | see the run for the current head |
 
 Not run, and therefore not claimed: any deployment, any testnet transaction, resolution against
 a deployed network, indexer execution against a live chain, any DNS record or TLS certificate, and
@@ -102,7 +104,7 @@ against the local `anvil` chain that `apps/web/scripts/dev-chain.mjs` starts. Th
 
 ## What the contracts actually do
 
-Six contracts, one job each:
+Nine contracts, one job each:
 
 - `ArabixNFT`: ERC-721 ownership. Only the registry mints or burns, so a reclaim cannot leave
   a stale approval behind.
@@ -110,15 +112,22 @@ Six contracts, one job each:
   resolver and registrar ask for.
 - `ArabixRegistrar`: normalize once, quote the canonical form, take payment, forward the fee
   to the treasury, refund the excess. Renewal is limited to the owner or an approved operator.
-- `ArabixPriceOracle`: per-year price by label length, with per-length overrides.
-- `ArabixTreasury`: fee custody with owner-gated, reentrancy-guarded withdrawal.
+- `ArabixPriceOracle`: per-year price by label length, with per-length overrides, in native
+  currency.
+- `ArabixUSDPriceOracle`: the same schedule in ERC-20 base units (USDC, 6 decimals).
+- `ArabixTreasury`: native fee custody with owner-or-treasurer, reentrancy-guarded withdrawal.
+- `ArabixTokenTreasury`: ERC-20 fee custody with per-token accounting, measured deposits and a
+  sweep that can only move the unaccounted excess.
+- `ArabixRoles`: the treasury role record. It holds no funds and cannot change policy.
+- `ArabixMarketplace`: non-custodial sales. The seller keeps the NFT until the sale settles; the
+  contract holds nothing between calls.
 - `ArabixResolver`: address, content hash, text and metadata records. Writes need live
   ownership; reads stop at expiry; reclaim clears every record.
 
 Label rules: ASCII `a-z0-9-`, 3 to 63 bytes, no edge hyphens, hashed into the token id.
 
-Not implemented: Arabic-script labels, marketplace, reserved names, auctions, commit-reveal
-registration, subdomains, upgradeability. The reasons are in
+Not implemented: Arabic-script labels, reserved names, auctions, commit-reveal registration,
+subdomains, upgradeability. The reasons are in
 [`docs/architecture.md`](docs/architecture.md) and [`docs/threat-model.md`](docs/threat-model.md).
 
 ## Documentation
@@ -127,6 +136,9 @@ registration, subdomains, upgradeability. The reasons are in
 - [`docs/data-model.md`](docs/data-model.md) — on-chain structs, events, SQL tables
 - [`docs/threat-model.md`](docs/threat-model.md) — defensive threat model, 26 threats, open risks
 - [`docs/admin.md`](docs/admin.md) — roles, timelock, multisig, every administrative power, the panel, and what no key can do
+- [`docs/deployment-base-sepolia.md`](docs/deployment-base-sepolia.md) — deployment runbook: scripts, verification, governance handover, smoke tests
+- [`docs/database.md`](docs/database.md) — schema, migration policy, indexer bootstrap and rebuild
+- [`docs/monitoring.md`](docs/monitoring.md) — signals, thresholds, and incident runbooks
 - [`docs/roadmap.md`](docs/roadmap.md) — phases with exit criteria and the mainnet gate
 - [`docs/dependencies.md`](docs/dependencies.md) — dependency inventory with licences
 
