@@ -44,6 +44,23 @@ Method: licences read from the npm registry `license` field and the GitHub REST 
 | dotenv | 18.0.10 | BSD-2-Clause | https://github.com/motdotla/dotenv |
 | tsx | 4.23.16 | MIT | https://github.com/privatenumber/tsx |
 
+## Resolution SDK (`packages/resolution`)
+
+Licences read from the npm registry `license` field on 2026-12-13.
+
+| Dependency | Version | Licence | Source | Notes |
+| --- | --- | --- | --- | --- |
+| viem | 2.58.13 | MIT | https://github.com/wevm/viem | RPC client; same version as `apps/web` |
+| multiformats | 14.0.8 | Apache-2.0 OR MIT | https://github.com/multiformats/js-multiformats | CID parsing and sha2-256 |
+| helia | 7.2.1 | Apache-2.0 OR MIT | https://github.com/ipfs/helia | optional: in-memory node for retrieval and tests |
+| @helia/unixfs | 8.0.9 | Apache-2.0 OR MIT | https://github.com/ipfs/helia | optional: UnixFS import, `cat`, `stat` |
+| blockstore-core | 7.0.1 | Apache-2.0 OR MIT | https://github.com/ipfs/js-stores | optional: in-memory blockstore |
+| datastore-core | 12.0.1 | Apache-2.0 OR MIT | https://github.com/ipfs/js-stores | optional: in-memory datastore |
+
+The four Helia-related packages are `optionalDependencies`: the SDK resolves names, decodes
+content hashes and fetches through an HTTP gateway without them, and only
+`createInMemoryIpfs()` and `HeliaContentFetcher` need them.
+
 ## Tooling
 
 | Dependency | Version | Licence | Source |
@@ -60,6 +77,10 @@ Method: licences read from the npm registry `license` field and the GitHub REST 
 - GitHub reports `NOASSERTION` for `viem`; the npm registry entry and the licence file under
   `src/LICENSE` both indicate MIT. Re-verify before redistributing a bundled build.
 - TypeScript 7 is a major release and a devDependency only; it does not ship.
+- The IPFS stack (helia, @helia/unixfs, blockstore-core, datastore-core) is dual
+  Apache-2.0 OR MIT and pulls in the libp2p family transitively. Helia's default entry point
+  loads libp2p and bitswap; this SDK imports `helia/light` instead, which loads neither, so the
+  optional dependency tree is smaller than a full node's and no networking is started.
 - Submodules are pinned to commits, not branches. `forge install` follows a branch tip, so
   the pins must be re-checked whenever a dependency is updated.
 - None of the repositories above is archived as of the verification date.

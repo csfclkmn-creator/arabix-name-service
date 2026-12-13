@@ -43,8 +43,15 @@ in `contracts/src`.
   owner can repoint `record.resolver` and the canonical resolver's records are cleared when
   they do; a migration UI is open)*
 - Tests: transfer revokes the seller's write access; records survive a transfer. *(done)*
+- Read-side SDK: viem client that resolves name to address, IPFS content hash and URL, gated on
+  `isActive`, with content hash decoding and IPFS retrieval. *(done: `packages/resolution`, see
+  `docs/resolution-sdk.md`; 71 unit and 19 integration tests against a local anvil chain)*
+- Resolution examples for the three targets, produced from real seeded contract state rather
+  than hardcoded values. *(done)*
 
-Exit criteria: resolver tests green *(done)*, threat T-07 closed *(done)*.
+Exit criteria: resolver tests green *(done)*, threat T-07 closed *(done)*, a client can resolve
+all three targets from chain state alone *(done for a local chain; a deployed-network check stays
+open because nothing is deployed)*.
 
 ## Phase 3: frontend
 

@@ -10,14 +10,15 @@ wallet address, an IPFS content hash, and text records.
 
 ## Status
 
-**Initialization only.** This repository contains the architecture and a tested contract
-skeleton. Nothing is deployed, on Base Sepolia or anywhere else. No real funds are used, no
-mainnet RPC is configured, and no key material exists in the tree.
+**No deployment.** This repository contains the architecture, the tested contract set, and a
+tested read-side resolution SDK. Nothing is deployed, on Base Sepolia or anywhere else. No real
+funds are used, no mainnet RPC is configured, and no key material exists in the tree.
 
 | Area | State |
 | --- | --- |
 | Architecture, data model, threat model, roadmap | written (`docs/`) |
 | NFT, registry, registrar, price oracle, treasury, resolver | implemented and tested |
+| Resolution SDK (`packages/resolution`) | implemented and tested against a local chain |
 | Marketplace, reserved names, subdomains, Arabic labels | interface or design only |
 | Frontend | skeleton, no deployment |
 | Indexer and Web2 gateway | skeleton, no deployment |
@@ -35,8 +36,9 @@ Exact versions, pins and licences: [`docs/dependencies.md`](docs/dependencies.md
 ```
 apps/web/          Next.js frontend (Base Sepolia only)
 contracts/         Foundry project: registry, pricing, normalization, interfaces, tests
+packages/resolution/  Web3 resolution SDK: name -> address, IPFS site, URL
 db/schema.sql      PostgreSQL cache for the indexer and gateway
-docs/              architecture, structure, data model, threat model, roadmap, dependencies
+docs/              architecture, structure, data model, threat model, resolution, roadmap
 services/indexer/  Base logs -> PostgreSQL
 services/gateway/  Web2 resolution gateway for browsers
 ```
@@ -70,14 +72,17 @@ git submodule update --init --recursive
 | Contract compile | `cd contracts && forge build` | pass (solc 0.8.24, cancun, optimizer on) |
 | Format | `cd contracts && forge fmt --check` | pass |
 | Contract tests | `cd contracts && forge test` | pass, 125 of 125 (8 suites plus an invariant suite) |
-| TypeScript typecheck | `npm run typecheck` | pass for `@arabix/web`, `@arabix/indexer`, `@arabix/gateway` |
+| Resolution SDK unit tests | `npm test -w @arabix/resolution` | pass, 71 of 71 |
+| Resolution SDK integration tests | `npm run test:integration -w @arabix/resolution` | pass, 19 of 19 (local anvil, real contracts, in-memory IPFS) |
+| TypeScript typecheck | `npm run typecheck` | pass for `@arabix/web`, `@arabix/indexer`, `@arabix/gateway`, `@arabix/resolution` |
 | Frontend production build | `npm run build -w @arabix/web` | pass (compiles and prerenders `/` and `/_not-found`) |
 | SQL schema | `psql -f db/schema.sql` | not run, no PostgreSQL instance in this environment |
 | CI on GitHub Actions | [`ci` workflow](https://github.com/csfclkmn-creator/arabix-name-service/actions/runs/49052220242) | pass: `contracts (forge)` (format, build, test) and `typescript (typecheck)` (npm ci, typecheck, web build) jobs both succeeded |
 
-Not run, and therefore not claimed: any deployment, any testnet transaction, indexer
-execution against a live chain, gateway request handling, browser rendering of the UI, and
-end-to-end wallet flows. The skeleton's automated tests cover the contracts only.
+Not run, and therefore not claimed: any deployment, any testnet transaction, resolution against
+a deployed network, indexer execution against a live chain, gateway request handling, browser
+rendering of the UI, and end-to-end wallet flows. The resolution SDK is proven against a local
+`anvil` chain only; see [`docs/resolution-sdk.md`](docs/resolution-sdk.md).
 
 ## What the contracts actually do
 
