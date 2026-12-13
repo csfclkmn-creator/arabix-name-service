@@ -4,10 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
+    "dev": "next dev --webpack",
+    "build": "next build --webpack",
     "start": "next start",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint --deny-warnings app components lib test",
+    "test": "vitest run"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.7",
@@ -21,6 +23,9 @@
     "@types/node": "26.6.12",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "typescript": "7.0.2"
+    "oxlint": "^1.97.0",
+    "playwright-core": "^1.57.0",
+    "typescript": "7.0.2",
+    "vitest": "^5.1.2"
   }
 }
