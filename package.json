@@ -1,0 +1,25 @@
+{
+  "name": "arabix-name-service",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Arabix Name Service: decentralized naming for the proprietary .arabix namespace on Base (architecture + skeleton).",
+  "license": "MIT",
+  "workspaces": [
+    "apps/web",
+    "services/indexer",
+    "services/gateway"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present",
+    "contracts:build": "cd contracts && forge build",
+    "contracts:test": "cd contracts && forge test",
+    "contracts:fmt": "cd contracts && forge fmt --check"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

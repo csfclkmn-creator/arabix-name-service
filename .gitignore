@@ -1,0 +1,22 @@
+# contracts
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+contracts/lib/*/out/
+contracts/lib/*/cache/
+
+# node
+node_modules/
+.next/
+dist/
+*.tsbuildinfo
+npm-debug.log*
+
+# env and secrets
+.env
+.env.*
+!.env.example
+
+# local
+.DS_Store
+coverage/
