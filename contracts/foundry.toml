@@ -16,3 +16,8 @@ bracket_spacing = false
 
 [profile.ci.fuzz]
 runs = 256
+
+[invariant]
+runs = 96
+depth = 64
+fail_on_revert = true
