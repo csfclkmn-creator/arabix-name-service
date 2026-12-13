@@ -20,7 +20,7 @@ funds are used, no mainnet RPC is configured, and no key material exists in the 
 | NFT, registry, registrar, price oracle, treasury, resolver | implemented and tested |
 | Resolution SDK (`packages/resolution`) | implemented and tested against a local chain |
 | Marketplace, reserved names, subdomains, Arabic labels | interface or design only |
-| Frontend | skeleton, no deployment |
+| Frontend (`apps/web`) | implemented: 11 routes, direct contract reads, real wallet flows; tested against a local chain, no deployment |
 | Indexer and Web2 gateway | skeleton, no deployment |
 | Database schema | written, not applied |
 
@@ -75,13 +75,17 @@ git submodule update --init --recursive
 | Resolution SDK unit tests | `npm test -w @arabix/resolution` | pass, 71 of 71 |
 | Resolution SDK integration tests | `npm run test:integration -w @arabix/resolution` | pass, 19 of 19 (local anvil, real contracts, in-memory IPFS) |
 | TypeScript typecheck | `npm run typecheck` | pass for `@arabix/web`, `@arabix/indexer`, `@arabix/gateway`, `@arabix/resolution` |
-| Frontend production build | `npm run build -w @arabix/web` | pass (compiles and prerenders `/` and `/_not-found`) |
+| Frontend production build | `npm run build -w @arabix/web` | pass (compiles and prerenders 11 routes) |
+| Frontend lint | `npm run lint -w @arabix/web` | pass (oxlint, warnings are errors) |
+| Frontend unit tests | `npm test -w @arabix/web` | pass, 45 of 45 |
+| Frontend against real contracts | `node apps/web/scripts/dev-chain.mjs` + `scripts/screenshots.mjs` | 17 states captured in Chrome with an injected test wallet, 0 console errors |
 | SQL schema | `psql -f db/schema.sql` | not run, no PostgreSQL instance in this environment |
 | CI on GitHub Actions | [`ci` workflow](https://github.com/csfclkmn-creator/arabix-name-service/actions/runs/49052220242) | pass: `contracts (forge)` (format, build, test) and `typescript (typecheck)` (npm ci, typecheck, web build) jobs both succeeded |
 
 Not run, and therefore not claimed: any deployment, any testnet transaction, resolution against
-a deployed network, indexer execution against a live chain, gateway request handling, browser
-rendering of the UI, and end-to-end wallet flows. The resolution SDK is proven against a local
+a deployed network, indexer execution against a live chain, gateway request handling, and wallet
+flows against a real extension wallet or a public network. The app is exercised end to end only
+against the local `anvil` chain that `apps/web/scripts/dev-chain.mjs` starts. The resolution SDK is proven against a local
 `anvil` chain only; see [`docs/resolution-sdk.md`](docs/resolution-sdk.md).
 
 ## What the contracts actually do

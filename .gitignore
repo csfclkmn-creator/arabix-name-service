@@ -20,3 +20,5 @@ npm-debug.log*
 # local
 .DS_Store
 coverage/
+apps/web/.dev-chain.json
+apps/web/.dev-chain.log

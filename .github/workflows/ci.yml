@@ -48,7 +48,7 @@ jobs:
         run: npm run test:integration -w @arabix/resolution
 
   typescript:
-    name: typescript (typecheck)
+    name: typescript (typecheck, lint, unit tests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -58,4 +58,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - name: lint the web app
+        run: npm run lint -w @arabix/web
+      - name: web unit tests
+        run: npm test -w @arabix/web
       - run: npm run build -w @arabix/web

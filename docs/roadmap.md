@@ -55,13 +55,19 @@ open because nothing is deployed)*.
 
 ## Phase 3: frontend
 
-- Search, availability, registration, renewal, record editing, transfer.
-- Direct contract reads for availability; the indexer is used for history only.
-- Wallet connection on Base Sepolia, explicit chain switch, no mainnet chain in the config.
-- Arabic-first UI copy with a Latin fallback, RTL layout, accessibility pass.
-- End-to-end test against a Sepolia deployment.
+- Search, availability, registration, renewal, record editing, transfer. *(done: `apps/web`, 11 routes)*
+- Direct contract reads for availability; the indexer is used for history only. *(done: history is
+  read from contract logs, no indexer in the path yet)*
+- Wallet connection on Base Sepolia, explicit chain switch, no mainnet chain in the config. *(done:
+  EIP-1193 connectors, chain switch prompt, mainnet absent from the config)*
+- Arabic-first UI copy with a Latin fallback, RTL layout, accessibility pass. *(partly done: Arabic
+  first and RTL throughout, focus-visible styles, labelled inputs and `sr-only` text; no formal
+  screen-reader audit yet)*
+- End-to-end test against a Sepolia deployment. *(not done: nothing is deployed. The app is
+  exercised end to end against a local anvil chain with the real contracts)*
 
-Exit criteria: E2E green on Sepolia, accessibility pass, no key in the bundle.
+Exit criteria: E2E green on Sepolia *(open: needs a deployment)*, accessibility pass *(open)*,
+no key in the bundle *(done: no secret, no WalletConnect project id, no private key)*.
 
 ## Phase 4: Web2 gateway
 
