@@ -31,7 +31,6 @@ contract ArabixPriceOracle is IArabixPricing, Ownable2Step {
     error NonCanonicalLabel();
     error PriceOverflow();
 
-    event RolesChanged(address indexed previousRoles, address indexed newRoles);
     event TierPricesUpdated(uint256 price3Chars, uint256 price4Chars, uint256 price5PlusChars);
     event LengthPriceUpdated(uint256 indexed length, uint256 pricePerYear);
 

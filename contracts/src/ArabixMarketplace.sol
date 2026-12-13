@@ -207,8 +207,8 @@ contract ArabixMarketplace is Ownable2Step, ReentrancyGuard, IArabixMarketplace 
     // ---------------------------------------------------------------------
 
     /// @notice Change the fee applied to new listings. Bounded by MAX_FEE_BPS.
-    /// @dev Operational: an operator may change it, but only within the same cap, and a fee
-    ///      change can never raise the cut on a listing that already exists.
+    /// @dev Owner-gated, so in the documented configuration it is a scheduled timelock operation.
+    ///      A fee change can never raise the cut on a listing that already exists.
     function setFeeBps(uint16 newFeeBps) external onlyOwner {
         if (newFeeBps > MAX_FEE_BPS) revert FeeTooHigh(newFeeBps);
         emit FeeUpdated(feeBps, newFeeBps);

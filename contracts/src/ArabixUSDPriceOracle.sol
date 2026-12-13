@@ -44,7 +44,6 @@ contract ArabixUSDPriceOracle is IArabixTokenPricing, Ownable2Step {
     error PriceOverflow();
     error InvalidDecimals(uint8 decimals);
 
-    event RolesChanged(address indexed previousRoles, address indexed newRoles);
     event TierPricesUpdated(uint256 price3Chars, uint256 price4Chars, uint256 price5Chars, uint256 price6PlusChars);
     event LengthPriceUpdated(uint256 indexed length, uint256 pricePerYear);
 
