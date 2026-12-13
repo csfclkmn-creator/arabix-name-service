@@ -47,7 +47,9 @@ function RegisterView() {
 
   // Two rails, one lifecycle writer. USDC is the default when the deployment has the rail wired.
   const [selected, setSelected] = useState<Rail | null>(null);
-  const activeRail: Rail = selected ?? (rail.data === null || rail.data === undefined ? "eth" : "token");
+  // While the rail is still loading, stay on the token rail with the button disabled: falling
+  // back to ETH on `undefined` would let a click go to the wrong rail for a frame.
+  const activeRail: Rail = selected ?? (rail.data === null ? "eth" : "token");
 
   const ethFlow = useWriteFlow();
   const tokenPayment = useTwoStepWrite();

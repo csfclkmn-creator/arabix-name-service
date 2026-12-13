@@ -45,8 +45,8 @@ export function formatTokenWithUnit(amount: bigint, decimals: number, symbol: st
 
 /** Basis points as a percentage: 250 → "2.5%", 1000 → "10%", 125 → "1.25%". */
 export function formatBps(bps: number): string {
-  const percent = (bps / 100).toFixed(2).replace(/\.?0+$/, "");
-  return `${percent}%`;
+  const value = (bps / 100).toFixed(2).replace(/\.?0+$/, "");
+  return `${value}%`;
 }
 
 /** Chain timestamps are seconds; `Date` and `Intl` want milliseconds. */
