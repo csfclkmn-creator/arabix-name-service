@@ -18,8 +18,10 @@ funds are used, no mainnet RPC is configured, and no key material exists in the 
 | --- | --- |
 | Architecture, data model, threat model, roadmap | written (`docs/`) |
 | NFT, registry, registrar, price oracle, treasury, resolver | implemented and tested |
+| Annual USD pricing + USDC payment rail (`ArabixUSDPriceOracle`, `ArabixTokenTreasury`, registrar token entry points) | implemented and tested |
+| Marketplace (`ArabixMarketplace`) | implemented and tested |
 | Resolution SDK (`packages/resolution`) | implemented and tested against a local chain |
-| Marketplace, reserved names, subdomains, Arabic labels | interface or design only |
+| Reserved names, subdomains, Arabic labels | design only |
 | Frontend (`apps/web`) | implemented: 11 routes, direct contract reads, real wallet flows; tested against a local chain, no deployment |
 | Web2 gateway (`services/gateway`) | implemented: wildcard routing, chain-authoritative resolution, IPFS serving, forwarding, safe pages; tested against a local chain, no deployment |
 | Indexer | skeleton, no deployment |
@@ -43,6 +45,9 @@ docs/              architecture, structure, data model, threat model, resolution
 services/indexer/  Base logs -> PostgreSQL
 services/gateway/  Web2 resolution gateway for browsers (wildcard domain -> .arabix name)
 ```
+
+Pricing and payments: [`docs/pricing-and-payments.md`](docs/pricing-and-payments.md). Marketplace:
+[`docs/marketplace.md`](docs/marketplace.md). Revenue model: [`docs/revenue.md`](docs/revenue.md).
 
 Details: [`docs/repository-structure.md`](docs/repository-structure.md).
 
@@ -72,12 +77,13 @@ git submodule update --init --recursive
 | --- | --- | --- |
 | Contract compile | `cd contracts && forge build` | pass (solc 0.8.24, cancun, optimizer on) |
 | Format | `cd contracts && forge fmt --check` | pass |
-| Contract tests | `cd contracts && forge test` | pass, 125 of 125 (8 suites plus an invariant suite) |
+| Contract tests | `cd contracts && forge test` | pass, 197 of 197 (12 suites plus an invariant suite) |
 | Resolution SDK unit tests | `npm test -w @arabix/resolution` | pass, 71 of 71 |
 | Resolution SDK integration tests | `npm run test:integration -w @arabix/resolution` | pass, 19 of 19 (local anvil, real contracts, in-memory IPFS) |
 | TypeScript typecheck | `npm run typecheck` | pass for `@arabix/web`, `@arabix/indexer`, `@arabix/gateway`, `@arabix/resolution` |
 | Frontend production build | `npm run build -w @arabix/web` | pass (compiles and prerenders 11 routes) |
 | Frontend lint | `npm run lint -w @arabix/web` | pass (oxlint, warnings are errors) |
+| Frontend unit tests | `npm test -w @arabix/web` | pass, 53 of 53 |
 | Frontend unit tests | `npm test -w @arabix/web` | pass, 45 of 45 |
 | Frontend against real contracts | `node apps/web/scripts/dev-chain.mjs` + `scripts/screenshots.mjs` | 17 states captured in Chrome with an injected test wallet, 0 console errors |
 | Gateway lint | `npm run lint -w @arabix/gateway` | pass (oxlint, warnings are errors) |
