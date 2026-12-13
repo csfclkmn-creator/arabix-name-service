@@ -1,0 +1,113 @@
+# Arabix Name Service (ANS)
+
+Decentralized naming for the proprietary `.arabix` namespace on Base. A name such as
+`doctor.arabix` is an ERC-721 token owned by a wallet, renewed annually, and resolvable to a
+wallet address, an IPFS content hash, and text records.
+
+> `.arabix` is **not** an ICANN-recognized top-level domain. It is a namespace that exists
+> inside the Arabix protocol and inside the Arabix resolution gateway. No browser resolves
+> `doctor.arabix` without that gateway, and nothing in this repository changes global DNS.
+
+## Status
+
+**Initialization only.** This repository contains the architecture and a tested contract
+skeleton. Nothing is deployed, on Base Sepolia or anywhere else. No real funds are used, no
+mainnet RPC is configured, and no key material exists in the tree.
+
+| Area | State |
+| --- | --- |
+| Architecture, data model, threat model, roadmap | written (`docs/`) |
+| Registry, pricing, normalization contracts | implemented and tested (skeleton scope) |
+| Resolvers, marketplace, reserved names, subdomains | interface or design only |
+| Frontend | skeleton, no deployment |
+| Indexer and Web2 gateway | skeleton, no deployment |
+| Database schema | written, not applied |
+
+## Stack
+
+Base (OP Stack L2) · Solidity 0.8.24 · Foundry · OpenZeppelin Contracts v5.7.0 · Next.js 16 ·
+TypeScript · wagmi + viem · Fastify · PostgreSQL · IPFS.
+
+Exact versions, pins and licences: [`docs/dependencies.md`](docs/dependencies.md).
+
+## Repository layout
+
+```
+apps/web/          Next.js frontend (Base Sepolia only)
+contracts/         Foundry project: registry, pricing, normalization, interfaces, tests
+db/schema.sql      PostgreSQL cache for the indexer and gateway
+docs/              architecture, structure, data model, threat model, roadmap, dependencies
+services/indexer/  Base logs -> PostgreSQL
+services/gateway/  Web2 resolution gateway for browsers
+```
+
+Details: [`docs/repository-structure.md`](docs/repository-structure.md).
+
+## Quick start
+
+```bash
+# contracts
+cd contracts
+forge build
+forge test
+
+# TypeScript workspaces
+npm install
+npm run typecheck
+```
+
+The contracts use two git submodules (`forge-std`, `openzeppelin-contracts`), pinned to
+commits:
+
+```bash
+git submodule update --init --recursive
+```
+
+## Verified checks (2026-12-13, this commit)
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Contract compile | `cd contracts && forge build` | pass (solc 0.8.24, cancun, optimizer on) |
+| Format | `cd contracts && forge fmt --check` | pass |
+| Contract tests | `cd contracts && forge test` | pass, 33 of 33 |
+| TypeScript typecheck | `npm run typecheck` | pass for `@arabix/web`, `@arabix/indexer`, `@arabix/gateway` |
+| Frontend production build | `npm run build -w @arabix/web` | pass (compiles and prerenders `/` and `/_not-found`) |
+| SQL schema | `psql -f db/schema.sql` | not run, no PostgreSQL instance in this environment |
+
+Not run, and therefore not claimed: any deployment, any testnet transaction, indexer
+execution against a live chain, gateway request handling, browser rendering of the UI, and
+end-to-end wallet flows. The skeleton's automated tests cover the contracts only.
+
+## What the contracts actually do
+
+- Normalize a label (ASCII `a-z0-9-`, 3 to 63 bytes, no edge hyphens) and hash it into the
+  token id.
+- Register: charge per year by label length, refund the excess, mint ERC-721, set expiry.
+- Renew: extends from the current expiry, or from now inside the 30-day grace period.
+- Expire lazily: a name is reclaimable once `expiry + 30 days` has passed; reclaiming burns
+  the old token and issues a fresh one with the resolver cleared.
+- Hold a resolver pointer writable by the owner or an approved operator.
+- Let the owner change pricing, treasury and metadata base URI, and sweep fees. No admin path
+  can mint, burn or transfer a name.
+
+Not implemented: Arabic-script labels, resolvers, marketplace, reserved names, auctions,
+commit-reveal registration, subdomains, upgradeability. The reasons are in
+[`docs/architecture.md`](docs/architecture.md) and [`docs/threat-model.md`](docs/threat-model.md).
+
+## Documentation
+
+- [`docs/architecture.md`](docs/architecture.md) — system design, lifecycle, Web2 gateway, decisions
+- [`docs/data-model.md`](docs/data-model.md) — on-chain structs, events, SQL tables
+- [`docs/threat-model.md`](docs/threat-model.md) — defensive threat model, 24 threats, open risks
+- [`docs/roadmap.md`](docs/roadmap.md) — phases with exit criteria and the mainnet gate
+- [`docs/dependencies.md`](docs/dependencies.md) — dependency inventory with licences
+
+## Security
+
+No secrets in the tree; `.env` is ignored and `.env.example` lists variable names only.
+Mainnet deployment requires a recorded authorization decision (see the roadmap's mainnet
+gate). To report a vulnerability, follow [`SECURITY.md`](SECURITY.md).
+
+## Licence
+
+MIT. See [`LICENSE`](LICENSE).
