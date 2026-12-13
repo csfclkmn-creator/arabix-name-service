@@ -28,7 +28,7 @@ jobs:
         run: forge test -vvv
 
   resolution:
-    name: resolution (unit + integration)
+    name: chain integration (resolution + gateway)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -44,8 +44,10 @@ jobs:
         run: cd contracts && forge build
       - name: unit tests (no chain)
         run: npm test -w @arabix/resolution
-      - name: integration tests (local anvil, real contracts, in-memory IPFS)
+      - name: resolution integration tests (local anvil, real contracts, in-memory IPFS)
         run: npm run test:integration -w @arabix/resolution
+      - name: gateway integration tests (real chain, real contracts, real IPFS over HTTP)
+        run: npm run test:integration -w @arabix/gateway
 
   typescript:
     name: typescript (typecheck, lint, unit tests)
@@ -60,6 +62,10 @@ jobs:
       - run: npm run typecheck
       - name: lint the web app
         run: npm run lint -w @arabix/web
+      - name: lint the gateway
+        run: npm run lint -w @arabix/gateway
       - name: web unit tests
         run: npm test -w @arabix/web
+      - name: gateway unit tests
+        run: npm test -w @arabix/gateway
       - run: npm run build -w @arabix/web
