@@ -79,11 +79,11 @@ contract ArabixTokenTreasuryTest is Test {
         assertEq(treasury.balanceOf(address(feeToken)), 0, "nothing credited");
     }
 
-    function testWithdrawalIsOwnerOnlyAndBoundedByAccounting() public {
+    function testWithdrawalNeedsTheOwnerOrTheTreasurerRoleAndIsBoundedByAccounting() public {
         _deposit(address(usdc), alice, 30_000000);
 
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(bytes4(keccak256("OwnableUnauthorizedAccount(address)")), alice));
+        vm.expectRevert(abi.encodeWithSelector(ArabixTokenTreasury.NotTreasurer.selector, alice));
         treasury.withdrawToken(address(usdc), alice, 1_000000);
 
         vm.expectRevert(

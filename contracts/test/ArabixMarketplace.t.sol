@@ -306,9 +306,11 @@ contract ArabixMarketplaceTest is ArabixTestBase {
         assertEq(tokenTreasury.balanceOf(address(usdc)) - feeBaseline, 0, "no fee means the seller gets everything");
     }
 
-    function testFeeChangeIsOwnerOnly() public {
+    function testFeeChangeNeedsTheOwnerOrTheOperatorRole() public {
+        // No role set on this deployment, so only the owner may change the fee, and the revert
+        // names the missing operator permission rather than a generic ownership error.
         vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(bytes4(keccak256("OwnableUnauthorizedAccount(address)")), alice));
+        vm.expectRevert(abi.encodeWithSelector(ArabixMarketplace.NotOperator.selector, alice));
         marketplace.setFeeBps(100);
     }
 

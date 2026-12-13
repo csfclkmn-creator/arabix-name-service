@@ -90,13 +90,13 @@ contract ArabixUSDPriceOracleTest is Test {
         oracle.price("abc", 11);
     }
 
-    function testSettersAreOwnerOnly() public {
+    function testSettersNeedTheOwnerOrTheOperatorRole() public {
         vm.startPrank(alice);
 
-        vm.expectRevert(abi.encodeWithSelector(bytes4(keccak256("OwnableUnauthorizedAccount(address)")), alice));
+        vm.expectRevert(abi.encodeWithSelector(ArabixUSDPriceOracle.NotOperator.selector, alice));
         oracle.setTierPrices(1, 1, 1, 1);
 
-        vm.expectRevert(abi.encodeWithSelector(bytes4(keccak256("OwnableUnauthorizedAccount(address)")), alice));
+        vm.expectRevert(abi.encodeWithSelector(ArabixUSDPriceOracle.NotOperator.selector, alice));
         oracle.setLengthPrice(7, 1);
 
         vm.stopPrank();
