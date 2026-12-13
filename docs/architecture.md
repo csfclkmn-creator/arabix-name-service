@@ -1,8 +1,8 @@
 # Arabix Name Service — Architecture
 
 Status: design for phase 0/1. The contract layer is implemented and tested; the indexer,
-gateway, frontend and marketplace are skeletons. Sections marked *(not implemented)* describe
-the intended production shape, not working code.
+and marketplace are described as skeletons where they still are. Sections marked
+*(not implemented)* describe the intended production shape, not working code.
 
 ## 1. Scope
 
@@ -42,8 +42,9 @@ made anywhere in this design.
         events (Registered / Renewed / Reclaimed / ResolverChanged / ERC-721 Transfer)
                        │                                     │
                        ▼                                     │
-              Indexer (Node/TS) ──▶ PostgreSQL ──▶ API ──▶ Web2 Gateway (Node/TS)
+              Indexer (Node/TS) ──▶ PostgreSQL ──▶ API ──▶ (app reads, history)
                        │                     (Supabase or self-hosted)   │
+                       └──────────────────────────────────────────▶ Web2 Gateway ──▶ chain reads
                        │                                                  ▼
                        └──────────────▶ Next.js app (wagmi + viem)   browser at
                                                                      doctor.arabix.domains
@@ -64,7 +65,7 @@ Trust split:
 | `ArabixTreasury` | accrued fees | no, and it cannot touch names |
 | `ArabixResolver` | records (address, contenthash, text, metadata) | no, only the name's operator writes |
 | Indexer + Postgres | a cache of chain state | no |
-| Gateway | HTTP/TLS termination, IPFS fetching | no |
+| Gateway | HTTP/TLS termination, chain reads, IPFS fetching | no |
 | Frontend | unsigned transaction building | no |
 
 The chain is the only source of truth for ownership and expiry. Every off-chain component
@@ -207,33 +208,46 @@ Rules:
 - `clear` is registry-only and deletes the address, the content hash and every tracked text
   and metadata key. The number of keys per name is capped so cleanup stays bounded.
 
-## 7. Web2 gateway *(not implemented)*
+## 7. Web2 gateway
 
 Goal: `https://doctor.arabix.domains` and `https://arabix.domains/n/doctor` serve the
-content hash stored on chain, from a browser that knows nothing about Base.
+content hash stored on chain, from a browser that knows nothing about Base. Implemented in
+`services/gateway`; the full description is [`gateway.md`](gateway.md), the DNS shape is
+[`gateway-dns.md`](gateway-dns.md) and the controls are [`gateway-security.md`](gateway-security.md).
 
 Request path:
 
-1. TLS terminates at the gateway with a wildcard certificate for `*.arabix.domains`.
-2. The gateway extracts the label, looks it up in Postgres (indexer cache), and if the row
-   is missing or stale, falls back to a direct contract read.
-3. If the name is expired, respond `410 Gone` with a renewal notice page. Grace is a renewal
-   window, not a serving window.
-4. Otherwise read `contenthash`, verify the multihash, fetch from the configured IPFS
-   gateway, and stream the response with a strict CSP, `X-Content-Type-Options: nosniff`,
-   HSTS, and no cookies.
-5. Cache by `(label, contenthash, ttl)`. A contenthash change invalidates immediately
-   because the key changes.
+1. TLS terminates at the proxy with one wildcard certificate for `*.arabix.domains`, or in the
+   process when it is configured to terminate TLS itself.
+2. The `Host` header selects the name. Only `*.arabix.domains` and the apex are answered;
+   anything else is a misdirected request (`421`). `X-Forwarded-Host` is ignored, and
+   `trustProxy` is off, so a client-set header cannot choose which name is served.
+3. The label is validated with the same rules the registry applies. `xn--` labels are refused
+   because this protocol version has no IDN policy.
+4. Resolution reads the registry and resolver directly. The chain answers "is this live"; the
+   in-process cache only remembers the answer, and its deadline is capped at the name's expiry.
+   An expired name is `410 Gone` with a renewal notice. Grace is a renewal window, not a
+   serving window.
+5. With a content hash, the CID is validated, the content is fetched from an allowlisted IPFS
+   gateway, capped, type-filtered, re-hashed where the CID allows it, and served with a strict
+   CSP, `X-Content-Type-Options: nosniff`, HSTS and no cookies.
+6. With only a `url` text record, the browser is forwarded (`302`) to that URL after validation.
+   The gateway does not proxy the page, so user content stays on the user's own origin.
+7. Caching: content responses are `max-age=min(content ttl, time left on the name)` and carry an
+   `ETag`; a contenthash change changes the key, so it invalidates immediately.
 
 Constraints and risks this design accepts:
 
-- Wildcard TLS needs DNS-01 issuance; public ACME rate limits cap how many certificates can
-  be minted per week, so one wildcard is used rather than per-name certificates.
+- Wildcard TLS needs DNS-01 issuance; public ACME rate limits cap how many certificates can be
+  minted per week, so one wildcard is used rather than per-name certificates.
 - A gateway is a central point of failure and censorship. It is optional by design: anyone
   can run a compatible gateway, and the on-chain records remain the source of truth.
 - Because the gateway renders user content on a shared domain, cookie scoping and CSP are
   security requirements, not polish. User content must never be served from the apex domain
-  that also serves the app.
+  that also serves the app; the `/n/` path exists for deployments without wildcard DNS and is
+  served into a sandboxed opaque origin for that reason.
+- The indexer and its PostgreSQL cache are not in the serving path. They cannot answer whether a
+  name is live *now*, which is the only question that matters for serving.
 
 ## 8. Indexer and API *(not implemented)*
 
@@ -261,7 +275,7 @@ cannot make a taken name look free. Writes are sent to the registrar, reads to t
 | D3 | 30-day grace, reclaim by anyone | keeps names in circulation | sniping becomes a real problem |
 | D4 | Fees in ETH, not a stablecoin | one asset, no oracle in the critical path | pricing volatility hurts users |
 | D5 | Own domain + gateway for Web2 | browsers cannot resolve `.arabix` | never (this is inherent) |
-| D6 | Postgres cache, chain is truth | fast reads without trusting the cache | traffic needs a CDN layer |
+| D6 | Postgres cache, chain is truth; the gateway reads the chain directly | fast reads without trusting the cache, and serving needs liveness now, not last-indexed | traffic needs a CDN layer |
 | D7 | Resolution stops at expiry, grace only renews | an unpaid name must not keep serving a target | abuse reports say otherwise |
 | D8 | Six contracts, one job each | a pricing or custody bug must not reach ownership | one contract can be proven safe |
 | D9 | Fees go straight to a separate treasury | the registry and the registrar never custody value | treasury needs streaming payouts |

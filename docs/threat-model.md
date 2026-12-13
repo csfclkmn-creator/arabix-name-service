@@ -29,8 +29,11 @@ does about it today, and what remains open. It contains no exploitation instruct
 1. Wallet to registry: every state change is a user-signed transaction.
 2. Registry to resolver: the resolver must re-check ownership at write time.
 3. Chain to indexer: the indexer is untrusted input for the API; the chain is truth.
-4. Indexer to gateway: cached data may be stale or reorged.
+4. Indexer to app: cached data may be stale or reorged. The gateway is not on this path; it
+   reads the chain per request.
 5. Gateway to user content: user content is untrusted HTML served from a shared domain.
+6. Gateway to the network: the only outbound destinations are the configured RPC and the
+   configured IPFS gateways, never a URL taken from a request.
 6. Build to deployment: a leaked key or a wrong `--rpc-url` is an unrecoverable mistake.
 
 ## 4. Threats and mitigations
@@ -49,12 +52,12 @@ does about it today, and what remains open. It contains no exploitation instruct
 | T-10 | Reentrancy through the ETH refund or a treasury call | double spend of fees | `nonReentrant` on register, renew and withdraw; state committed before any value leaves; refund last | low | `testRefundRecipientCannotReenterRegistration`, `testTreasuryWithdrawalRecipientCannotReenter`, `testCompromisedTreasuryCannotReenterRegistration` |
 | T-11 | Price changes between quote and transaction | user overpays | excess refunded in the same transaction | low | `testRegisterRefundsExcess` |
 | T-12 | Underpayment from a rounded frontend value | transaction reverts, user pays gas | explicit `Underpaid(required, sent)` error | low | `testRegisterRejectsUnderpayment` |
-| T-13 | Indexer serves a reorged block; gateway shows the wrong owner | wrong address shown as the name's target | confirmations plus `block_hash` rollback design | medium until implemented | schema and roadmap |
-| T-14 | XSS in user content served on the gateway's shared domain | session theft, phishing under a trusted name | strict CSP, separate host per name, no cookies on content hosts | high if CSP is skipped | roadmap phase 4 gate |
+| T-13 | Indexer serves a reorged block; the app shows the wrong owner | wrong address shown as the name's target | confirmations plus `block_hash` rollback design for the app; the gateway reads current chain state per request and has no log to reorg | medium for the app until implemented | schema and roadmap, `docs/gateway.md` |
+| T-14 | XSS in user content served on the gateway's shared domain | session theft, phishing under a trusted name | per-name subdomain with `script-src 'self'` and `frame-ancestors 'none'`; the apex `/n/` path is served into a sandboxed opaque origin; the gateway sets no cookie; `nosniff` on every response | medium: a name subdomain still shares a cookie domain if the app ever sets `Domain=.arabix.com` | `services/gateway/test/unit/server.test.ts`, `docs/gateway-security.md` |
 | T-15 | Gateway DNS or TLS compromise | attacker serves arbitrary content for every name | registrar lock, DNSSEC where available, CAA records, certificate monitoring | infrastructure-level, inherent | operations runbook (phase 4) |
-| T-16 | IPFS content unpinned or altered at the gateway | name points at dead or altered content | contenthash is content-addressed; gateway verifies the multihash | availability risk remains | design |
+| T-16 | IPFS content unpinned or altered at the gateway | name points at dead or altered content | contenthash is content-addressed; a raw-block CID is re-hashed and must match, and a directory CID is reported `unverifiable` rather than claimed as verified | a path gateway is trusted for directory CIDs; availability risk remains | `services/gateway/test/unit/ipfs.test.ts`, `docs/gateway-security.md` |
 | T-17 | Spam registrations and gas griefing with maximum-length labels | cost and chain bloat | 3 to 63 byte limit, price per year | low | `testNormalizeRejectsTooLong` |
-| T-18 | Phishing content hosted on a `.arabix` name | reputational and legal exposure | abuse policy and takedown path required before public launch | open product decision | roadmap phase 5 |
+| T-18 | Phishing content hosted on a `.arabix` name | reputational and legal exposure | abuse policy and takedown path required before public launch; the gateway forwards to public https targets only and never proxies them, so a hostile site stays on its own origin | open product decision | roadmap phase 5 |
 | T-19 | Trademark and ICANN confusion (".arabix is a TLD") | legal exposure, user deception | explicit "not an ICANN TLD" statement in README, architecture and UI copy | open legal review | README, architecture section 1 |
 | T-20 | Dependency or submodule compromise | malicious code in the build | submodules pinned to commits, lockfile committed, CI builds from pins | medium | `.gitmodules`, `package-lock.json` |
 | T-21 | Lookalike frontend domain | wallet drainer | one published domain, no wallet prompts from other origins, warnings in the UI | user education | roadmap phase 3 |

@@ -71,14 +71,21 @@ no key in the bundle *(done: no secret, no WalletConnect project id, no private 
 
 ## Phase 4: Web2 gateway
 
-- Wildcard DNS and TLS, label routing, contenthash verification, IPFS fetch and cache.
-- Strict CSP, per-name host isolation, no cookies, HSTS, `nosniff`.
-- Reorg-safe reads, `410` for expired names, renewal notice page.
-- Rate limiting and a per-label circuit breaker.
-- Load test at target QPS; runbook for DNS and TLS incidents.
+- Wildcard routing, label rules, contenthash verification, IPFS fetch and expiry-aware cache.
+  *(done: `services/gateway`, 114 unit tests and 10 integration tests against a real local chain)*
+- Strict CSP, per-name host isolation, no cookies, HSTS, `nosniff`. *(done: site CSP on a name
+  subdomain, sandboxed opaque origin on the `/n/` path, no cookie is ever set)*
+- Chain-authoritative reads, `410` for expired names, renewal notice page. *(done: the registry's
+  `isActive` gates every read and the cache cannot outlive the name)*
+- Rate limiting and a per-label circuit breaker. *(rate limiting done; the circuit breaker is not
+  implemented)*
+- Wildcard DNS and TLS, deployment on a real domain. *(not done: no domain is owned, nothing is
+  published; [`gateway-dns.md`](gateway-dns.md) is the guide)*
+- Load test at target QPS; runbook for DNS and TLS incidents. *(not done)*
 
-Exit criteria: security review of the CSP and host isolation, load test recorded, runbook
-published.
+Exit criteria: security review of the CSP and host isolation *(open: the controls are documented
+in [`gateway-security.md`](gateway-security.md) and tested, but no external review has happened)*,
+load test recorded *(open)*, runbook published *(open)*.
 
 ## Phase 5: operations and policy
 

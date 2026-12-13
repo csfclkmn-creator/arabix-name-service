@@ -35,14 +35,16 @@ Method: licences read from the npm registry `license` field and the GitHub REST 
 
 ## Services (`services/indexer`, `services/gateway`)
 
-| Dependency | Version | Licence | Source |
-| --- | --- | --- | --- |
-| fastify | 5.12.9 | MIT | https://github.com/fastify/fastify |
-| pg | 8.23.1 | MIT | https://github.com/brianc/node-postgres |
-| zod | 4.6.7 | MIT | https://github.com/colinhacks/zod |
-| pino | 10.4.0 | MIT | https://github.com/pinojs/pino |
-| dotenv | 18.0.10 | BSD-2-Clause | https://github.com/motdotla/dotenv |
-| tsx | 4.23.16 | MIT | https://github.com/privatenumber/tsx |
+| Dependency | Version | Licence | Source | Used by |
+| --- | --- | --- | --- | --- |
+| fastify | 5.12.9 | MIT | https://github.com/fastify/fastify | gateway |
+| zod | 4.6.7 | MIT | https://github.com/colinhacks/zod | gateway, indexer |
+| pino | 10.4.0 | MIT | https://github.com/pinojs/pino | gateway, indexer |
+| dotenv | 18.0.10 | BSD-2-Clause | https://github.com/motdotla/dotenv | gateway, indexer |
+| multiformats | 14.0.8 | Apache-2.0 OR MIT | https://github.com/multiformats/js-multiformats | gateway (CID parsing), resolution |
+| @arabix/resolution | 0.1.0, workspace | MIT | this repository | gateway (chain reads) |
+| pg | 8.23.1 | MIT | https://github.com/brianc/node-postgres | indexer only; the gateway reads the chain, not the cache |
+| tsx | 4.23.16 | MIT | https://github.com/privatenumber/tsx | gateway, indexer |
 
 ## Resolution SDK (`packages/resolution`)
 
@@ -67,6 +69,7 @@ content hashes and fetches through an HTTP gateway without them, and only
 | --- | --- | --- | --- |
 | typescript | 7.0.2 | Apache-2.0 | https://github.com/microsoft/TypeScript |
 | @types/node | 26.6.12 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
+| oxlint | ^1.97.0 | MIT | https://github.com/oxc-project/oxc |
 
 ## Review notes
 

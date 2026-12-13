@@ -36,11 +36,14 @@ arabix-name-service/
 │   ├── data-model.md            on-chain structs, events, SQL tables
 │   ├── threat-model.md          defensive threat model
 │   ├── resolution-sdk.md        resolution semantics, IPFS pinning, limits
+│   ├── gateway.md               Web2 gateway: routing, resolution, caching, limits
+│   ├── gateway-dns.md           DNS and TLS guide for a real deployment
+│   ├── gateway-security.md      gateway threat table and residual risk
 │   ├── roadmap.md               phases with exit criteria
 │   └── dependencies.md          dependency inventory with licences
 ├── services/
 │   ├── indexer/                 Base logs -> Postgres (skeleton)
-│   └── gateway/                 Web2 resolution gateway (skeleton)
+│   └── gateway/                 Web2 resolution gateway (chain reads, IPFS, routing, pages)
 ├── package.json                 npm workspaces + shared scripts
 ├── tsconfig.base.json           strict TS defaults shared by workspaces
 ├── .env.example                 variable names only, no values
