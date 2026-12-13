@@ -1,0 +1,630 @@
+"use client";
+
+/**
+ * Chain reads for the app.
+ *
+ * Every value on screen comes from one of these hooks, and each one reads a contract that is
+ * actually deployed: the registry for lifecycle state, the registrar for prices, the NFT for
+ * ownership, the resolver for records. There is no seeded data and no local cache standing in
+ * for chain state. Composite reads (log scans, multicalls) go through the public client so the
+ * exact call shape stays visible.
+ */
+
+import { useQuery } from "@tanstack/react-query";
+import type { ParsedName } from "@arabix/resolution";
+import { useMemo } from "react";
+import { useChainId, usePublicClient } from "wagmi";
+import {
+  type Address,
+  type Hex,
+  zeroAddress,
+  zeroHash,
+} from "viem";
+
+import {
+  nftAbi,
+  nftTransfer,
+  registrarAbi,
+  registrarPaymentCollected,
+  registryAbi,
+  registryReclaimed,
+  registryRegistered,
+  registryRenewed,
+  registryResolverChanged,
+  resolverAbi,
+  resolverTextChanged,
+  TEXT_RECORD_KEYS,
+} from "./abi";
+import { deployment } from "./config";
+import { classifyName, type NameState } from "./state";
+import { describeLog, sortActivity, type ActivityItem } from "./activity";
+
+const ZERO = zeroAddress;
+const ZERO_HASH = zeroHash;
+
+import type { ParsedInput } from "./names";
+
+export { parseInput, EMPTY_INPUT } from "./names";
+export type { ParsedInput } from "./names";
+
+/** A generic enabled-gated read, so no hook fires without an address. */
+type ReadClient = NonNullable<ReturnType<typeof usePublicClient>>;
+
+function useClientRead<T>(
+  key: readonly unknown[],
+  enabled: boolean,
+  fn: (client: ReadClient) => Promise<T>,
+  refetchInterval?: number,
+) {
+  const client = usePublicClient();
+  const chainId = useChainId();
+  return useQuery({
+    queryKey: [...key, chainId],
+    enabled: enabled && client !== undefined,
+    refetchInterval: refetchInterval ?? false,
+    queryFn: async () => {
+      if (client === undefined) throw new Error("no public client");
+      return await fn(client);
+    },
+  });
+}
+
+/** Chain time in seconds. Expiry is compared against `block.timestamp`, never the browser clock. */
+export function useChainTime() {
+  const client = usePublicClient();
+  const chainId = useChainId();
+  return useQuery({
+    queryKey: ["chain-time", chainId],
+    enabled: client !== undefined,
+    refetchInterval: 5_000,
+    queryFn: async () => {
+      if (client === undefined) throw new Error("no public client");
+      const block = await client.getBlock({ blockTag: "latest" });
+      return { timestamp: block.timestamp, number: block.number };
+    },
+  });
+}
+
+export interface Wiring {
+  readonly nft: Address | null;
+  readonly registrar: Address | null;
+  readonly resolver: Address | null;
+  readonly treasury: Address | null;
+  readonly oracle: Address | null;
+  readonly gracePeriod: bigint;
+  readonly minLabelLength: bigint;
+}
+
+/**
+ * Addresses the registry and registrar point at, read from the contracts. The build only needs
+ * the registry and registrar; everything else is discovered, so the UI cannot drift from the
+ * deployment it is actually talking to.
+ */
+export function useWiring() {
+  const registry = deployment?.registry;
+  const registrar = deployment?.registrar;
+
+  const query = useClientRead(
+    ["wiring", registry ?? ZERO, registrar ?? ZERO],
+    registry !== undefined && registrar !== undefined,
+    async (client) => {
+      const read = async <T,>(address: Address, abi: typeof registryAbi | typeof registrarAbi, functionName: string) => {
+        try {
+          return (await client.readContract({ address, abi, functionName } as never)) as T;
+        } catch {
+          return null;
+        }
+      };
+
+      const [nft, registrarOnRegistry, resolver, grace, minLength, treasury, oracle, registryOnRegistrar] =
+        await Promise.all([
+          read<Address>(registry!, registryAbi, "nft"),
+          read<Address>(registry!, registryAbi, "registrar"),
+          read<Address>(registry!, registryAbi, "resolverContract"),
+          read<bigint>(registry!, registryAbi, "gracePeriod"),
+          read<bigint>(registry!, registryAbi, "minLabelLength"),
+          read<Address>(registrar!, registrarAbi, "treasury"),
+          read<Address>(registrar!, registrarAbi, "priceOracle"),
+          read<Address>(registrar!, registrarAbi, "registry"),
+        ]);
+
+      return {
+        nft: nft === null || nft === ZERO ? null : nft,
+        registrar: registrarOnRegistry === null || registrarOnRegistry === ZERO ? null : registrarOnRegistry,
+        resolver: resolver === null || resolver === ZERO ? null : resolver,
+        treasury: treasury === null || treasury === ZERO ? null : treasury,
+        oracle: oracle === null || oracle === ZERO ? null : oracle,
+        gracePeriod: grace ?? 0n,
+        minLabelLength: minLength ?? 0n,
+        registryMatches: registryOnRegistrar !== null && registryOnRegistrar.toLowerCase() === registry!.toLowerCase(),
+      } satisfies Wiring & { registryMatches: boolean };
+    },
+  );
+
+  const wiring: (Wiring & { registryMatches: boolean }) | null = query.data ?? null;
+  return { ...query, wiring };
+}
+
+export interface NameStatus {
+  readonly parsed: ParsedName;
+  readonly exists: boolean;
+  readonly owner: Address | null;
+  readonly expiry: bigint;
+  readonly gracePeriod: bigint;
+  readonly resolver: Address | null;
+  readonly state: NameState;
+  readonly active: boolean;
+  readonly available: boolean;
+  readonly expired: boolean;
+  readonly now: bigint;
+}
+
+/** Everything the UI needs to describe one name, from registry + NFT reads only. */
+export function useNameStatus(input: ParsedInput | null, nft: Address | null) {
+  const parsed = input?.parsed ?? null;
+  const registry = deployment?.registry;
+  const tokenId = parsed?.tokenId ?? null;
+
+  const query = useClientRead(
+    ["name-status", registry ?? ZERO, nft ?? ZERO, tokenId?.toString() ?? "none"],
+    parsed !== null && registry !== undefined && tokenId !== null,
+    async (client) => {
+      const [recordRead, ownerRead, activeRead, expiredRead, availableRead, graceRead, labelRead, block] =
+        await Promise.all([
+          client.readContract({
+            address: registry!,
+            abi: registryAbi,
+            functionName: "record",
+            args: [tokenId!],
+          }),
+          nft === null
+            ? Promise.resolve(null)
+            : client
+                .readContract({ address: nft, abi: nftAbi, functionName: "ownerOf", args: [tokenId!] })
+                .catch(() => null),
+          client.readContract({
+            address: registry!,
+            abi: registryAbi,
+            functionName: "isActive",
+            args: [tokenId!],
+          }),
+          client.readContract({
+            address: registry!,
+            abi: registryAbi,
+            functionName: "expired",
+            args: [tokenId!],
+          }),
+          client
+            .readContract({
+              address: registry!,
+              abi: registryAbi,
+              functionName: "available",
+              args: [parsed!.label],
+            })
+            .catch(() => false),
+          client.readContract({ address: registry!, abi: registryAbi, functionName: "gracePeriod" }),
+          client
+            .readContract({
+              address: registry!,
+              abi: registryAbi,
+              functionName: "labelOf",
+              args: [tokenId!],
+            })
+            .catch(() => ""),
+          client.getBlock({ blockTag: "latest" }),
+        ]);
+
+      const owner = ownerRead;
+      const exists = owner !== null && owner !== ZERO;
+      const expiry = recordRead.expiry;
+      const gracePeriod = graceRead;
+      const now = block.timestamp;
+      const state = classifyName({ exists, expiry, gracePeriod, now });
+
+      const status: NameStatus = {
+        parsed: parsed!,
+        exists,
+        owner,
+        expiry,
+        gracePeriod,
+        resolver: recordRead.resolver === ZERO ? null : recordRead.resolver,
+        state,
+        active: activeRead,
+        available: availableRead,
+        expired: expiredRead,
+        now,
+      };
+      return { status, label: labelRead };
+    },
+  );
+
+  return query;
+}
+
+/** Registrar quote for a label and term. The price is the chain's answer, not a UI constant. */
+export function usePrice(label: string | null, termYears: number) {
+  const registrar = deployment?.registrar;
+  return useClientRead(
+    ["price", registrar ?? ZERO, label ?? "none", termYears],
+    label !== null && registrar !== undefined,
+    async (client) =>
+      await client.readContract({
+        address: registrar!,
+        abi: registrarAbi,
+        functionName: "priceOf",
+        args: [label!, BigInt(termYears)],
+      }),
+  );
+}
+
+export interface OwnedDomain {
+  readonly label: string;
+  readonly name: string;
+  readonly tokenId: bigint;
+  readonly owner: Address;
+  readonly expiry: bigint;
+  readonly gracePeriod: bigint;
+  readonly resolver: Address | null;
+  readonly state: NameState;
+  readonly active: boolean;
+  readonly now: bigint;
+}
+
+/**
+ * The connected wallet's names.
+ *
+ * ERC-721 is not enumerable here, so the candidate set comes from the events the contracts
+ * emitted (registrations to this address, reclaims to this address, transfers in and out) and
+ * each candidate is then confirmed with `ownerOf`. A name that was transferred away is dropped
+ * because the NFT says so, not because a log said so.
+ */
+export function useMyDomains(address: Address | undefined) {
+  const registry = deployment?.registry;
+  const nftAddress = useWiring().wiring?.nft ?? null;
+
+  const query = useClientRead(
+    ["my-domains", registry ?? ZERO, nftAddress ?? ZERO, address ?? "none"],
+    address !== undefined && registry !== undefined && nftAddress !== null,
+    async (client) => {
+      const fromBlock = deployment?.fromBlock ?? 0n;
+      const [registered, reclaimed, received, sent, block] = await Promise.all([
+        client.getLogs({
+          address: registry!,
+          event: registryRegistered,
+          args: { owner: address! },
+          fromBlock,
+          toBlock: "latest",
+        }),
+        client.getLogs({
+          address: registry!,
+          event: registryReclaimed,
+          args: { newOwner: address! },
+          fromBlock,
+          toBlock: "latest",
+        }),
+        client.getLogs({
+          address: nftAddress!,
+          event: nftTransfer,
+          args: { to: address! },
+          fromBlock,
+          toBlock: "latest",
+        }),
+        client.getLogs({
+          address: nftAddress!,
+          event: nftTransfer,
+          args: { from: address! },
+          fromBlock,
+          toBlock: "latest",
+        }),
+        client.getBlock({ blockTag: "latest" }),
+      ]);
+
+      const candidates = new Set<bigint>();
+      for (const log of registered) candidates.add(log.args.tokenId);
+      for (const log of reclaimed) candidates.add(log.args.tokenId);
+      for (const log of received) candidates.add(log.args.tokenId);
+      for (const log of sent) candidates.add(log.args.tokenId);
+
+      if (candidates.size === 0) return { domains: [] as OwnedDomain[], now: block.timestamp };
+
+      const ids = [...candidates];
+      const gracePeriod = await client
+        .readContract({ address: registry!, abi: registryAbi, functionName: "gracePeriod" })
+        .catch(() => 0n);
+      const now = block.timestamp;
+
+      const rows = await Promise.all(
+        ids.map(async (tokenId) => {
+          const [owner, record, label, active] = await Promise.all([
+            client
+              .readContract({ address: nftAddress!, abi: nftAbi, functionName: "ownerOf", args: [tokenId] })
+              .catch(() => null),
+            client
+              .readContract({ address: registry!, abi: registryAbi, functionName: "record", args: [tokenId] })
+              .catch(() => null),
+            client
+              .readContract({ address: registry!, abi: registryAbi, functionName: "labelOf", args: [tokenId] })
+              .catch(() => ""),
+            client
+              .readContract({ address: registry!, abi: registryAbi, functionName: "isActive", args: [tokenId] })
+              .catch(() => false),
+          ]);
+          if (owner === null || record === null) return null;
+          if (owner.toLowerCase() !== address!.toLowerCase()) return null;
+
+          const expiry = record.expiry;
+          const state = classifyName({ exists: true, expiry, gracePeriod, now });
+          const domain: OwnedDomain = {
+            label,
+            name: `${label}.arabix`,
+            tokenId,
+            owner,
+            expiry,
+            gracePeriod,
+            resolver: record.resolver === ZERO ? null : record.resolver,
+            state,
+            active,
+            now,
+          };
+          return domain;
+        }),
+      );
+
+      const domains = rows.filter((row): row is OwnedDomain => row !== null);
+      domains.sort((a, b) => (a.expiry === b.expiry ? a.label.localeCompare(b.label) : a.expiry > b.expiry ? 1 : -1));
+      return { domains, now };
+    },
+  );
+
+  return query;
+}
+
+export interface DomainRecords {
+  readonly address: Address | null;
+  readonly contenthash: Hex | null;
+  readonly text: Readonly<Record<string, string>>;
+  readonly resolvable: boolean;
+}
+
+/** Resolver reads for one name. Returns empty strings for a name that is not active. */
+export function useDomainRecords(labelhash: Hex | null, resolver: Address | null) {
+  return useClientRead(
+    ["records", resolver ?? ZERO, labelhash ?? ZERO_HASH],
+    resolver !== null && labelhash !== null,
+    async (client) => {
+      const [addr, contenthash, resolvable, ...texts] = await Promise.all([
+        client.readContract({
+          address: resolver!,
+          abi: resolverAbi,
+          functionName: "addr",
+          args: [labelhash!],
+        }),
+        client.readContract({
+          address: resolver!,
+          abi: resolverAbi,
+          functionName: "contenthash",
+          args: [labelhash!],
+        }),
+        client.readContract({
+          address: resolver!,
+          abi: resolverAbi,
+          functionName: "isResolvable",
+          args: [labelhash!],
+        }),
+        ...TEXT_RECORD_KEYS.map((key) =>
+          client.readContract({
+            address: resolver!,
+            abi: resolverAbi,
+            functionName: "text",
+            args: [labelhash!, key],
+          }),
+        ),
+      ]);
+
+      const text: Record<string, string> = {};
+      TEXT_RECORD_KEYS.forEach((key, index) => {
+        const value = texts[index];
+        if (typeof value === "string" && value.length > 0) text[key] = value;
+      });
+
+      const records: DomainRecords = {
+        address: addr === ZERO ? null : addr,
+        contenthash: contenthash.length > 2 ? contenthash : null,
+        text,
+        resolvable,
+      };
+      return records;
+    },
+  );
+}
+
+/** One custom metadata key. The resolver has no key enumeration, so the key is asked for. */
+export function useMetadataRecord(labelhash: Hex | null, resolver: Address | null, key: string) {
+  return useClientRead(
+    ["metadata", resolver ?? ZERO, labelhash ?? ZERO_HASH, key],
+    resolver !== null && labelhash !== null && key.trim().length > 0,
+    async (client) =>
+      await client.readContract({
+        address: resolver!,
+        abi: resolverAbi,
+        functionName: "metadata",
+        args: [labelhash!, key.trim()],
+      }),
+  );
+}
+
+export interface ActivityQuery {
+  readonly tokenIds: readonly bigint[];
+  readonly address: Address | undefined;
+}
+
+/**
+ * Events for the given names, read from the four contracts that emit them. Blocks are resolved
+ * for timestamps, so the timeline shows when things happened rather than only how many blocks
+ * ago.
+ */
+export function useActivity({ tokenIds, address }: ActivityQuery) {
+  const registry = deployment?.registry;
+  const registrar = deployment?.registrar;
+  const wiring = useWiring().wiring;
+  const nftAddress = wiring?.nft ?? null;
+  const resolver = wiring?.resolver ?? null;
+
+  const ids = useMemo(() => tokenIds.map((id) => `0x${id.toString(16).padStart(64, "0")}` as Hex), [tokenIds]);
+
+  return useClientRead(
+    [
+      "activity",
+      registry ?? ZERO,
+      nftAddress ?? ZERO,
+      resolver ?? ZERO,
+      tokenIds.map((id) => id.toString()).join(","),
+      address ?? "none",
+    ],
+    registry !== undefined && tokenIds.length > 0,
+    async (client) => {
+      const fromBlock = deployment?.fromBlock ?? 0n;
+      const registryLogs = await Promise.all([
+        client.getLogs({
+          address: registry!,
+          event: registryRegistered,
+          args: { tokenId: tokenIds as bigint[] },
+          fromBlock,
+          toBlock: "latest",
+        }),
+        client.getLogs({
+          address: registry!,
+          event: registryRenewed,
+          args: { tokenId: tokenIds as bigint[] },
+          fromBlock,
+          toBlock: "latest",
+        }),
+        client.getLogs({
+          address: registry!,
+          event: registryReclaimed,
+          args: { tokenId: tokenIds as bigint[] },
+          fromBlock,
+          toBlock: "latest",
+        }),
+        client.getLogs({
+          address: registry!,
+          event: registryResolverChanged,
+          args: { tokenId: tokenIds as bigint[] },
+          fromBlock,
+          toBlock: "latest",
+        }),
+      ]);
+
+      const [payments, transfers, resolverEvents] = await Promise.all([
+        registrar === undefined
+          ? Promise.resolve([])
+          : client.getLogs({
+              address: registrar,
+              event: registrarPaymentCollected,
+              args: { tokenId: tokenIds as bigint[] },
+              fromBlock,
+              toBlock: "latest",
+            }),
+        nftAddress === null
+          ? Promise.resolve([])
+          : client.getLogs({
+              address: nftAddress,
+              event: nftTransfer,
+              args: { tokenId: tokenIds as bigint[] },
+              fromBlock,
+              toBlock: "latest",
+            }),
+        resolver === null
+          ? Promise.resolve([])
+          : client.getLogs({
+              address: resolver,
+              event: resolverTextChanged,
+              args: { labelhash: ids as Hex[] },
+              fromBlock,
+              toBlock: "latest",
+            }),
+      ]);
+
+      const raw = [...registryLogs.flat(), ...payments, ...transfers, ...resolverEvents];
+      const items: ActivityItem[] = [];
+      for (const log of raw) {
+        const described = describeLog({
+          eventName: log.eventName as string,
+          args: (log.args ?? {}) as Record<string, unknown>,
+          address: log.address,
+          transactionHash: log.transactionHash,
+          blockNumber: log.blockNumber,
+          logIndex: log.logIndex,
+        });
+        if (described !== null) items.push(described);
+      }
+
+      const blockNumbers = [...new Set(items.map((item) => item.blockNumber))];
+      const blocks = await Promise.all(
+        blockNumbers.map(async (number) => {
+          const block = await client.getBlock({ blockNumber: number });
+          return [number, block.timestamp] as const;
+        }),
+      );
+      const timestamps = new Map(blocks);
+      const withTimes: ActivityItem[] = [];
+      for (const item of items) {
+        withTimes.push({ ...item, timestamp: timestamps.get(item.blockNumber) ?? null });
+      }
+
+      return sortActivity(withTimes);
+    },
+  );
+}
+
+/** Native balance, used to warn before a write that needs gas. */
+export function useNativeBalance(address: Address | undefined) {
+  return useClientRead(
+    ["balance", address ?? "none"],
+    address !== undefined,
+    async (client) => await client.getBalance({ address: address! }),
+    15_000,
+  );
+}
+
+/**
+ * Whether the connected account may write records for a name right now, asked of the registry
+ * (the same question the resolver asks before every write). A stale UI that offers an edit the
+ * contract will refuse is worse than a disabled button with a reason.
+ */
+export function useAuthorization(tokenId: bigint | null, account: Address | undefined) {
+  const registry = deployment?.registry;
+  return useClientRead(
+    ["authorization", registry ?? ZERO, tokenId?.toString() ?? "none", account ?? "none"],
+    registry !== undefined && tokenId !== null && account !== undefined,
+    async (client) => {
+      const [authorized, operator, active] = await Promise.all([
+        client.readContract({
+          address: registry!,
+          abi: registryAbi,
+          functionName: "isAuthorizedForName",
+          args: [tokenId!, account!],
+        }),
+        client.readContract({
+          address: registry!,
+          abi: registryAbi,
+          functionName: "isNameOperator",
+          args: [tokenId!, account!],
+        }),
+        client.readContract({
+          address: registry!,
+          abi: registryAbi,
+          functionName: "isActive",
+          args: [tokenId!],
+        }),
+      ]);
+      return { authorized, operator, active };
+    },
+  );
+}
+
+/** The canonical resolver the registry is wired to, used when a record has no resolver. */
+export function useCanonicalResolver() {
+  const wiring = useWiring();
+  return wiring.wiring?.resolver ?? null;
+}
