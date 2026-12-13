@@ -12,6 +12,7 @@ interface IArabixTokenTreasury {
     event Swept(address indexed token, address indexed to, uint256 amount);
     event TokenAllowedChanged(address indexed token, bool allowed);
     event CollectorChanged(address indexed collector, bool allowed);
+    event RolesChanged(address indexed previousRoles, address indexed newRoles);
 
     function depositToken(address token, address from, uint256 amount) external;
     function withdrawToken(address token, address to, uint256 amount) external;

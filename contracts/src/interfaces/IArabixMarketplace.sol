@@ -36,6 +36,7 @@ interface IArabixMarketplace {
         uint256 sellerProceeds
     );
     event FeeUpdated(uint16 previousFeeBps, uint16 newFeeBps);
+    event RolesChanged(address indexed previousRoles, address indexed newRoles);
 
     function list(uint256 tokenId, address token, uint256 price, uint64 expiresAt) external;
     function updateListing(uint256 tokenId, uint256 price, uint64 expiresAt) external;

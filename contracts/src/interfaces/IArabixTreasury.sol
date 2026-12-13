@@ -7,6 +7,7 @@ pragma solidity 0.8.24;
 interface IArabixTreasury {
     event Deposited(address indexed from, uint256 amount);
     event Withdrawn(address indexed to, uint256 amount);
+    event RolesChanged(address indexed previousRoles, address indexed newRoles);
 
     function deposit() external payable;
     function withdraw(address to, uint256 amount) external;

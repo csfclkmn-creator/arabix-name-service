@@ -7,6 +7,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
+import {IArabixRoles} from "./interfaces/IArabixRoles.sol";
 import {IArabixTokenTreasury} from "./interfaces/IArabixTokenTreasury.sol";
 
 /// @title Arabix token treasury
@@ -40,8 +41,22 @@ contract ArabixTokenTreasury is Ownable2Step, ReentrancyGuard, IArabixTokenTreas
     error TransferMismatch(uint256 declared, uint256 received);
     error InsufficientBalance(address token, uint256 requested, uint256 available);
 
+    /// @notice Delegated treasury role set, or zero when no delegation is configured.
+    /// @dev Only the two withdrawal paths consult it. Which tokens are accepted and which
+    ///      contracts may deposit stay owner-gated: those decide the shape of the money coming
+    ///      in, not how it leaves.
+    IArabixRoles public roles;
+
+    error NotTreasurer(address caller);
+
     constructor(address initialOwner) Ownable(initialOwner) {
         if (initialOwner == address(0)) revert ZeroAddress();
+    }
+
+    /// @notice Point the treasury at the role set that may withdraw.
+    function setRoles(IArabixRoles newRoles) external onlyOwner {
+        emit RolesChanged(address(roles), address(newRoles));
+        roles = newRoles;
     }
 
     // ---------------------------------------------------------------------
@@ -90,7 +105,7 @@ contract ArabixTokenTreasury is Ownable2Step, ReentrancyGuard, IArabixTokenTreas
     // ---------------------------------------------------------------------
 
     /// @notice Withdraw accounted fees. Bounded by what this token's accounting holds.
-    function withdrawToken(address token, address to, uint256 amount) external onlyOwner nonReentrant {
+    function withdrawToken(address token, address to, uint256 amount) external onlyOwnerOrTreasurer nonReentrant {
         if (to == address(0)) revert ZeroAddress();
         if (amount == 0) revert ZeroAmount();
 
@@ -106,7 +121,7 @@ contract ArabixTokenTreasury is Ownable2Step, ReentrancyGuard, IArabixTokenTreas
     /// @notice Move tokens that arrived without a deposit (a direct transfer) to `to`.
     /// @dev Can only ever move the excess above the accounted balance, so a sweep cannot touch
     ///      fees the books have already credited.
-    function sweep(address token, address to) external onlyOwner nonReentrant returns (uint256 amount) {
+    function sweep(address token, address to) external onlyOwnerOrTreasurer nonReentrant returns (uint256 amount) {
         if (to == address(0)) revert ZeroAddress();
 
         uint256 held = IERC20(token).balanceOf(address(this));
@@ -135,5 +150,17 @@ contract ArabixTokenTreasury is Ownable2Step, ReentrancyGuard, IArabixTokenTreas
     modifier onlyCollector() {
         if (!isCollector[msg.sender]) revert NotCollector(msg.sender);
         _;
+    }
+
+    /// @dev The owner always keeps the power; the treasury role only adds callers.
+    modifier onlyOwnerOrTreasurer() {
+        if (!_isOwnerOrTreasurer(msg.sender)) revert NotTreasurer(msg.sender);
+        _;
+    }
+
+    function _isOwnerOrTreasurer(address account) private view returns (bool) {
+        if (account == owner()) return true;
+        address roleSet = address(roles);
+        return roleSet != address(0) && IArabixRoles(roleSet).isTreasurer(account);
     }
 }

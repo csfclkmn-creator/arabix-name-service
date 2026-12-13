@@ -20,6 +20,7 @@ interface IArabixRegistry {
     event ResolverContractChanged(address indexed previousResolver, address indexed newResolver);
     event GracePeriodChanged(uint64 previousGracePeriod, uint64 newGracePeriod);
     event MinLabelLengthChanged(uint256 previousMinLabelLength, uint256 newMinLabelLength);
+    event RolesChanged(address indexed previousRoles, address indexed newRoles);
 
     function available(string calldata label) external view returns (bool);
     function record(uint256 tokenId) external view returns (Record memory);

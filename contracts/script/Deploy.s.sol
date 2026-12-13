@@ -8,12 +8,14 @@ import {ArabixNFT} from "../src/ArabixNFT.sol";
 import {ArabixPriceOracle} from "../src/ArabixPriceOracle.sol";
 import {ArabixRegistrar} from "../src/ArabixRegistrar.sol";
 import {ArabixRegistry} from "../src/ArabixRegistry.sol";
+import {ArabixRoles} from "../src/ArabixRoles.sol";
 import {ArabixTokenTreasury} from "../src/ArabixTokenTreasury.sol";
 import {ArabixTreasury} from "../src/ArabixTreasury.sol";
 import {ArabixUSDPriceOracle} from "../src/ArabixUSDPriceOracle.sol";
 import {IArabixNFT} from "../src/interfaces/IArabixNFT.sol";
 import {IArabixPricing} from "../src/interfaces/IArabixPricing.sol";
 import {IArabixRegistry} from "../src/interfaces/IArabixRegistry.sol";
+import {IArabixRoles} from "../src/interfaces/IArabixRoles.sol";
 import {IArabixTokenPricing} from "../src/interfaces/IArabixTokenPricing.sol";
 import {IArabixTokenTreasury} from "../src/interfaces/IArabixTokenTreasury.sol";
 import {IArabixTreasury} from "../src/interfaces/IArabixTreasury.sol";
@@ -43,6 +45,7 @@ contract Deploy is Script {
     }
 
     struct Deployment {
+        ArabixRoles roles;
         ArabixNFT nft;
         ArabixRegistry registry;
         ArabixPriceOracle oracle;
@@ -82,6 +85,11 @@ contract Deploy is Script {
     }
 
     function _deploy(Config memory config) private returns (Deployment memory deployed) {
+        // The role record is deployed first: every contract that honours a delegated role is
+        // pointed at it during wiring. In production its owner, and the owner of every contract
+        // below, is the timelock whose proposer is a multisig (docs/admin.md).
+        deployed.roles = new ArabixRoles(config.owner);
+
         deployed.nft = new ArabixNFT(config.owner);
         deployed.registry = new ArabixRegistry(IArabixNFT(address(deployed.nft)), config.owner);
         deployed.oracle = new ArabixPriceOracle(config.price3, config.price4, config.price5, config.owner);
@@ -119,5 +127,13 @@ contract Deploy is Script {
         deployed.tokenTreasury.setCollector(address(deployed.registrar), true);
         deployed.tokenTreasury.setCollector(address(deployed.marketplace), true);
         deployed.marketplace.setFeeBps(config.marketplaceFeeBps);
+
+        // Delegation pointers. A deployment that wants no delegation simply never grants a role.
+        deployed.registry.setRoles(IArabixRoles(address(deployed.roles)));
+        deployed.treasury.setRoles(IArabixRoles(address(deployed.roles)));
+        deployed.tokenTreasury.setRoles(IArabixRoles(address(deployed.roles)));
+        deployed.oracle.setRoles(IArabixRoles(address(deployed.roles)));
+        deployed.usdOracle.setRoles(IArabixRoles(address(deployed.roles)));
+        deployed.marketplace.setRoles(IArabixRoles(address(deployed.roles)));
     }
 }
