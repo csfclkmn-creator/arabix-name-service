@@ -48,6 +48,7 @@ services/gateway/  Web2 resolution gateway for browsers (wildcard domain -> .ara
 
 Pricing and payments: [`docs/pricing-and-payments.md`](docs/pricing-and-payments.md). Marketplace:
 [`docs/marketplace.md`](docs/marketplace.md). Revenue model: [`docs/revenue.md`](docs/revenue.md).
+Administration, roles, timelock and the admin panel: [`docs/admin.md`](docs/admin.md).
 
 Details: [`docs/repository-structure.md`](docs/repository-structure.md).
 
@@ -125,6 +126,7 @@ registration, subdomains, upgradeability. The reasons are in
 - [`docs/architecture.md`](docs/architecture.md) — system design, lifecycle, Web2 gateway, decisions
 - [`docs/data-model.md`](docs/data-model.md) — on-chain structs, events, SQL tables
 - [`docs/threat-model.md`](docs/threat-model.md) — defensive threat model, 26 threats, open risks
+- [`docs/admin.md`](docs/admin.md) — roles, timelock, multisig, every administrative power, the panel, and what no key can do
 - [`docs/roadmap.md`](docs/roadmap.md) — phases with exit criteria and the mainnet gate
 - [`docs/dependencies.md`](docs/dependencies.md) — dependency inventory with licences
 

@@ -3,7 +3,7 @@
 ```
 arabix-name-service/
 ├── .github/workflows/ci.yml     CI: forge fmt/build/test + TypeScript typecheck
-├── apps/web/                    Next.js frontend (skeleton, no deployment)
+├── apps/web/                    Next.js frontend (no deployment): names, marketplace, admin panel
 ├── contracts/                   Foundry project (Solidity 0.8.24, Base)
 │   ├── src/
 │   │   ├── ArabixNFT.sol        ERC-721 ownership; registry-gated mint and burn
@@ -16,6 +16,7 @@ arabix-name-service/
 │   │   ├── interfaces/          IArabixNFT, IArabixRegistry, IArabixRegistrar,
 │   │   │                        IArabixResolver, IArabixPricing, IArabixTreasury,
 │   │   │                        IArabixMarketplace (interface only)
+│   │   │                        IArabixRoles (delegated operator/treasurer roles)
 │   │   └── libraries/
 │   │       └── NameUtils.sol    label normalization and hashing
 │   ├── test/                    forge-std tests, shared base, invariants, harnesses
