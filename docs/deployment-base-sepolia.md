@@ -94,6 +94,12 @@ The script writes `broadcast/Deploy.s.sol/84532/run-latest.json`, which is the r
 deployed. Keep it: it holds the addresses and the constructor arguments, and it is what the
 verification steps below read.
 
+The script refuses to run on any chain other than the one you declare. It reads
+`block.chainid` from the node it is connected to and compares it with `ARABIX_EXPECTED_CHAIN_ID`
+(84532 by default); Base mainnet (8453) and Ethereum mainnet (1) are rejected even if the
+environment asks for them, so a copied `.env` or a wrong RPC cannot turn a testnet run into a
+mainnet one. Proven in `contracts/test/ChainGuard.t.sol`.
+
 Rehearsal without broadcasting (this is what has actually been run in this repository):
 
 ```bash
@@ -104,6 +110,40 @@ forge script script/Deploy.s.sol --rpc-url http://127.0.0.1:8545
 On a local chain, deploy `contracts/test/mocks/MockUSDC.sol` first and pass its address as
 `ARABIX_PAYMENT_TOKEN`. The mock is a 6-decimal fixture with no value and must never be deployed to
 a public network.
+
+## 4b. Deploy the resolver
+
+The resolver is not part of `Deploy.s.sol`: it is the one contract a deployment may replace on its
+own. Deploy it before the first registration, so a reclaim always has a resolver to clear.
+
+```bash
+export ARABIX_REGISTRY=...
+forge script script/DeployResolver.s.sol \
+  --rpc-url "$BASE_SEPOLIA_RPC_URL" --broadcast --verify \
+  --etherscan-api-key "$BASESCAN_API_KEY" \
+  --verifier-url "https://api.etherscan.io/v2/api?chainid=84532"
+```
+
+It deploys `ArabixResolver(registry, ARABIX_OWNER)` and calls `registry.setResolverContract`, which
+is owner-gated, so it has to run before the governance handover.
+
+## 4c. Smoke test on the live chain
+
+`script/SmokeTest.s.sol` sends real (testnet) transactions and asserts the result of each one:
+register on the native rail, NFT owner, stored expiry, treasury balance moved by exactly the quote,
+resolver record written and read back, NFT transferred to a second account, the previous owner
+refused a record write, and a renewal from the new owner that moves the expiry.
+
+```bash
+export ARABIX_RESOLVER=...
+export ARABIX_SMOKE_SECOND_PRIVATE_KEY=...   # a second testnet key; the script funds its gas
+export ARABIX_SMOKE_LABEL=arabixsmoke        # must be available
+forge script script/SmokeTest.s.sol --rpc-url "$BASE_SEPOLIA_RPC_URL" --broadcast
+```
+
+It cannot test expiry or the grace window: both need the clock to move a year. Those paths are
+covered by the unit and fuzz tests that warp time, not by this script. The marketplace is not in
+this script either: `buy` is ERC-20 only, so a sale needs test USDC and an approval.
 
 ## 5. Verify the wiring
 
@@ -129,6 +169,22 @@ forge script script/CheckDeployment.s.sol --rpc-url "$BASE_SEPOLIA_RPC_URL"
 
 It reverts with the value it saw, so the exit code is the answer. Run it again after the governance
 handover with `ARABIX_EXPECTED_OWNER` set to the timelock.
+
+## 5b. Deployment manifest
+
+`deployments/base-sepolia.json` is the durable record of what was deployed: chain id, every contract
+address with the transaction that created it, the block, the gas, and the governance addresses. It is
+generated from forge's own broadcast artifacts so an address cannot drift from its transaction.
+
+```bash
+cd contracts
+node script/write-manifest.mjs          # writes ../deployments/base-sepolia.json
+node script/write-manifest.mjs --check  # fails if the manifest no longer matches the broadcast
+```
+
+The manifest only exists after a real broadcast. A local rehearsal writes fork addresses into the
+same broadcast path, so generate it on the machine that deployed, and never copy a rehearsal's file
+into the repository.
 
 ## 6. Governance handover
 

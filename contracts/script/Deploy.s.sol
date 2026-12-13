@@ -3,6 +3,8 @@ pragma solidity 0.8.24;
 
 import {Script} from "forge-std/Script.sol";
 
+import {ChainGuard} from "../src/libraries/ChainGuard.sol";
+
 import {ArabixMarketplace} from "../src/ArabixMarketplace.sol";
 import {ArabixNFT} from "../src/ArabixNFT.sol";
 import {ArabixPriceOracle} from "../src/ArabixPriceOracle.sol";
@@ -57,6 +59,8 @@ contract Deploy is Script {
     }
 
     function run() external returns (Deployment memory deployed) {
+        // Refuse any chain but the expected testnet (Base Sepolia by default).
+        ChainGuard.requireChain(vm.envOr("ARABIX_EXPECTED_CHAIN_ID", uint256(84532)), block.chainid);
         uint256 deployerKey = vm.envUint("DEPLOYER_PRIVATE_KEY"); // testnet only, never committed
         Config memory config = _config();
 

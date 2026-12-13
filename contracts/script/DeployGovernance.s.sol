@@ -3,6 +3,8 @@ pragma solidity 0.8.24;
 
 import {Script, console2} from "forge-std/Script.sol";
 
+import {ChainGuard} from "../src/libraries/ChainGuard.sol";
+
 import {TimelockController} from "@openzeppelin/contracts/governance/TimelockController.sol";
 
 import {ArabixMarketplace} from "../src/ArabixMarketplace.sol";
@@ -46,6 +48,8 @@ contract DeployGovernance is Script {
     }
 
     function run() external returns (address timelock) {
+        // Refuse any chain but the expected testnet (Base Sepolia by default).
+        ChainGuard.requireChain(vm.envOr("ARABIX_EXPECTED_CHAIN_ID", uint256(84532)), block.chainid);
         uint256 deployerKey = vm.envUint("DEPLOYER_PRIVATE_KEY"); // testnet only, never committed
         address multisig = vm.envAddress("ARABIX_MULTISIG");
         uint256 minDelay = vm.envOr("ARABIX_TIMELOCK_DELAY_SECONDS", uint256(2 days));
