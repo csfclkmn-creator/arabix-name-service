@@ -1,48 +1,164 @@
-import type { Pool } from "pg";
-
-export const LABEL_PATTERN = /^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])$/;
-
-export type Resolution =
-  | { kind: "invalid"; label: string }
-  | { kind: "unknown"; label: string }
-  | { kind: "expired"; label: string; expiry: Date }
-  | { kind: "no-content"; label: string }
-  | { kind: "ok"; label: string; codec: string; hash: string; expiry: Date };
-
 /**
- * Normalization is deliberately not applied here: an unnormalized request is rejected
- * instead of silently rewritten, so the address bar and the resolved name never diverge.
+ * Name resolution: what does this label point at, right now?
+ *
+ * The chain is the only source of truth. The previous skeleton read a PostgreSQL cache that an
+ * indexer fills, which cannot answer the two questions that matter most to a gateway: is the name
+ * live *now*, and may its records be served *now*. A cache row says what was true when the
+ * indexer last ran. `ArabixClient.resolve()` asks the registry (`isActive`, `record`) and the
+ * resolver directly, and the contracts themselves refuse records for an expired name, so the
+ * gateway inherits that answer instead of re-deriving it from a timestamp it might get wrong.
+ *
+ * The cache in front of it is a latency and load optimisation only. Every entry's deadline is
+ * capped at the name's expiry, so a cached answer cannot outlive the name it describes.
  */
-export function parseLabel(raw: string): string | null {
-  const candidate = raw.trim().toLowerCase();
-  return LABEL_PATTERN.test(candidate) ? candidate : null;
+
+import type { ResolutionResult } from "@arabix/resolution";
+
+import { SingleFlight, TtlCache, type TtlCacheStats } from "./cache.js";
+
+/** What the gateway needs to know about a name, and nothing else. */
+export type NameState =
+  | { readonly kind: "unregistered"; readonly label: string }
+  | {
+      readonly kind: "expired";
+      readonly label: string;
+      readonly expiry: Date;
+      readonly graceEndsAt: Date;
+      readonly inGrace: boolean;
+    }
+  | {
+      readonly kind: "active";
+      readonly label: string;
+      readonly expiry: Date;
+      /** The IPFS CID the name's content hash points at, when it has one this gateway serves. */
+      readonly contentCid: string | null;
+      /** Why a present content hash cannot be served, when that is the case. */
+      readonly contentProblem: string | null;
+      /** The `url` text record, exactly as stored. Validation happens before any redirect. */
+      readonly websiteUrl: string | null;
+    };
+
+export interface NameResolver {
+  resolve(label: string): Promise<NameState>;
 }
 
-/**
- * Resolution stops at expiry, not at the end of grace. The grace window only keeps renewal open
- * for the owner (see docs/architecture.md, "Resolution stops at expiry"): an unpaid name must not
- * keep serving a target, which is also what `ArabixResolver` enforces on chain by gating every
- * read on `registry.isActive`.
- */
-export async function resolveLabel(pool: Pool, label: string, now: Date = new Date()): Promise<Resolution> {
-  const name = await pool.query<{ expiry: Date; codec: string | null; hash: string | null }>(
-    `SELECT n.expiry, c.codec, c.hash
-       FROM names n
-       LEFT JOIN resolver_contenthashes c ON c.token_id = n.token_id
-      WHERE n.label = $1`,
-    [label],
-  );
-
-  const row = name.rows[0];
-  if (!row) return { kind: "unknown", label };
-
-  const expiry = new Date(row.expiry);
-  if (now > expiry) return { kind: "expired", label, expiry };
-
-  if (!row.codec || !row.hash) return { kind: "no-content", label };
-  return { kind: "ok", label, codec: row.codec, hash: row.hash, expiry };
+/** The slice of `ArabixClient` this module needs, so tests can stand in for the chain. */
+export interface ResolutionSource {
+  resolve(name: string): Promise<ResolutionResult>;
 }
 
-export function ipfsUrl(gatewayBase: string, hash: string): string {
-  return `${gatewayBase.replace(/\/+$/, "")}/${hash}`;
+export class ChainNameResolver implements NameResolver {
+  readonly #source: ResolutionSource;
+  readonly #suffix: string;
+
+  constructor(source: ResolutionSource, suffix = ".arabix") {
+    this.#source = source;
+    this.#suffix = suffix;
+  }
+
+  async resolve(label: string): Promise<NameState> {
+    const result = await this.#source.resolve(`${label}${this.#suffix}`);
+
+    if (result.status === "unregistered") {
+      return { kind: "unregistered", label };
+    }
+    if (result.status === "expired") {
+      return {
+        kind: "expired",
+        label,
+        expiry: result.expiry,
+        graceEndsAt: result.graceEndsAt,
+        inGrace: result.inGrace,
+      };
+    }
+
+    const content = result.records.content;
+    const contentCid = content !== null && content.codec === "ipfs" ? content.cid : null;
+    const contentProblem =
+      result.records.contentIssue !== null
+        ? result.records.contentIssue.message
+        : content !== null && content.codec !== "ipfs"
+          ? `content hash codec "${content.codec}" is not served by this gateway`
+          : null;
+
+    return {
+      kind: "active",
+      label,
+      expiry: result.expiry,
+      contentCid,
+      contentProblem,
+      websiteUrl: result.records.text["url"] ?? null,
+    };
+  }
+}
+
+export interface CachingResolverOptions {
+  readonly ttlSeconds: number;
+  readonly negativeTtlSeconds: number;
+  readonly expiredTtlSeconds: number;
+  readonly maxEntries: number;
+  readonly now?: () => number;
+}
+
+export class CachingNameResolver implements NameResolver {
+  readonly #source: NameResolver;
+  readonly #cache: TtlCache<string, NameState>;
+  readonly #flight = new SingleFlight<string, NameState>();
+  readonly #ttlMs: number;
+  readonly #negativeMs: number;
+  readonly #expiredMs: number;
+  readonly #now: () => number;
+  #hits = 0;
+  #misses = 0;
+
+  constructor(source: NameResolver, options: CachingResolverOptions) {
+    this.#source = source;
+    this.#cache = new TtlCache<string, NameState>(options.maxEntries, options.now ?? Date.now);
+    this.#ttlMs = options.ttlSeconds * 1000;
+    this.#negativeMs = options.negativeTtlSeconds * 1000;
+    this.#expiredMs = options.expiredTtlSeconds * 1000;
+    this.#now = options.now ?? Date.now;
+  }
+
+  async resolve(label: string): Promise<NameState> {
+    const cached = this.#cache.get(label);
+    if (cached !== undefined) {
+      this.#hits += 1;
+      return cached;
+    }
+    this.#misses += 1;
+    return this.#flight.run(label, () => this.#load(label));
+  }
+
+  stats(): TtlCacheStats {
+    return { hits: this.#hits, misses: this.#misses, entries: this.#cache.size };
+  }
+
+  async #load(label: string): Promise<NameState> {
+    const state = await this.#source.resolve(label);
+    const now = this.#now();
+
+    if (state.kind === "active") {
+      const remaining = state.expiry.getTime() - now;
+      if (remaining <= 0) {
+        // The chain said active a moment ago and the clock says the term has ended. The registry
+        // compares against block time, so this only happens when the two clocks disagree; the
+        // honest answer is "expired", and the next read confirms it.
+        const expired: NameState = {
+          kind: "expired",
+          label,
+          expiry: state.expiry,
+          graceEndsAt: state.expiry,
+          inGrace: false,
+        };
+        this.#cache.set(label, expired, now + this.#expiredMs);
+        return expired;
+      }
+      this.#cache.set(label, state, now + Math.min(this.#ttlMs, remaining));
+      return state;
+    }
+
+    this.#cache.set(label, state, now + (state.kind === "expired" ? this.#expiredMs : this.#negativeMs));
+    return state;
+  }
 }
