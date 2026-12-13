@@ -35,7 +35,11 @@ function RegisterView() {
   }, [flow.phase, status]);
 
   const confirmedOwner = flow.phase === "confirmed" ? (status.data?.status.owner ?? null) : null;
-  const stillChecking = flow.phase === "confirmed" && status.isFetching;
+  const ownerMatches =
+    confirmedOwner !== null && address !== undefined && confirmedOwner.toLowerCase() === address.toLowerCase();
+  // Once the NFT says the wallet owns the name, stay on that answer: a background refetch must
+  // not flip the confirmation back to "checking" for a frame.
+  const stillChecking = flow.phase === "confirmed" && !ownerMatches && status.isFetching;
 
   const data = status.data?.status;
   const state = data?.state ?? "unregistered";
@@ -217,9 +221,7 @@ function RegisterView() {
                   <Alert tone="info" title="جارٍ التحقق من الملكية">
                     نقرأ <span className="mono">ownerOf</span> بعد الإيصال للتأكد من أن الـ NFT وصل فعليًا.
                   </Alert>
-                ) : confirmedOwner !== null &&
-                  address !== undefined &&
-                  confirmedOwner.toLowerCase() === address.toLowerCase() ? (
+                ) : ownerMatches ? (
                   <Alert tone="success" title="تم تأكيد الملكية من عقد الـ NFT">
                     <span className="mono">{input.parsed.name}</span> مملوك لـ <span className="mono">{address}</span>.
                     {status.data === undefined ? null : (
