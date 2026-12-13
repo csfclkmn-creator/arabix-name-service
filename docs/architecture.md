@@ -1,7 +1,8 @@
 # Arabix Name Service — Architecture
 
-Status: design for phase 0/1. Implementation in this repository is a skeleton; the
-sections marked *(not implemented)* describe the intended production shape, not working code.
+Status: design for phase 0/1. The contract layer is implemented and tested; the indexer,
+gateway, frontend and marketplace are skeletons. Sections marked *(not implemented)* describe
+the intended production shape, not working code.
 
 ## 1. Scope
 
@@ -11,7 +12,7 @@ Arabix Name Service (ANS) gives a wallet a human-readable name inside the propri
 - `doctor.arabix`, `shop.arabix`, `medroute.arabix`
 - Each name is an ERC-721 token on Base, owned by a wallet, renewed annually.
 - A name resolves to (a) a wallet address, (b) an IPFS content hash for a decentralized
-  website, and (c) arbitrary text records.
+  website, and (c) arbitrary text and metadata records.
 - The same name is reachable from an ordinary browser through an Arabix-operated
   conventional domain and resolution gateway.
 
@@ -26,17 +27,21 @@ made anywhere in this design.
 ## 2. System overview
 
 ```
-                       ┌──────────────────────────── Base (L2) ────────────────────────────┐
-                       │                                                                  │
-  wallet ──tx──▶  ArabixRegistry (ERC-721)  ──reads──▶  IArabixPricing (FlatPricing)        │
-                       │        │                                                          │
-                       │        └──record.resolver──▶ Resolver contracts  (not implemented)│
-                       │                                    │ addr / contenthash / text    │
-                       └────────────────────────────────────┼──────────────────────────────┘
-                                                            │
-        events (Registered / Renewed / Reclaimed / Transfer)│
-                       │                                    │
-                       ▼                                    │
+                       ┌──────────────────────────── Base (L2) ─────────────────────────────┐
+                       │                                                                    │
+  wallet ──tx──▶  ArabixRegistrar ──price──▶ ArabixPriceOracle                                │
+                       │      │                                                             │
+                       │      ├──fee──▶ ArabixTreasury ──withdraw──▶ treasury address       │
+                       │      │                                                             │
+                       │      └──create/extend──▶ ArabixRegistry ──mint/burn──▶ ArabixNFT     │
+                       │                              │                                     │
+                       │                              └──record.resolver──▶ ArabixResolver   │
+                       │                                     │  addr / contenthash / text   │
+                       └─────────────────────────────────────┼──────────────────────────────┘
+                                                             │
+        events (Registered / Renewed / Reclaimed / ResolverChanged / ERC-721 Transfer)
+                       │                                     │
+                       ▼                                     │
               Indexer (Node/TS) ──▶ PostgreSQL ──▶ API ──▶ Web2 Gateway (Node/TS)
                        │                     (Supabase or self-hosted)   │
                        │                                                  ▼
@@ -52,8 +57,12 @@ Trust split:
 
 | Layer | Holds | Can it move a name? |
 | --- | --- | --- |
-| Registry contract | ownership, expiry, resolver pointer | yes, only through owner-signed transactions |
-| Resolver contracts | records (address, contenthash, text) | no, only the name owner writes |
+| `ArabixNFT` | ERC-721 ownership | yes, only through owner-signed transfers |
+| `ArabixRegistry` | expiry, grace, resolver pointer, authorization answers | no: it mints and burns only on registrar instruction |
+| `ArabixRegistrar` | pricing lookup, payment, refund | no: it cannot choose an owner other than the one the caller names |
+| `ArabixPriceOracle` | per-year price schedule | no: it never touches funds or state |
+| `ArabixTreasury` | accrued fees | no, and it cannot touch names |
+| `ArabixResolver` | records (address, contenthash, text, metadata) | no, only the name's operator writes |
 | Indexer + Postgres | a cache of chain state | no |
 | Gateway | HTTP/TLS termination, IPFS fetching | no |
 | Frontend | unsigned transaction building | no |
@@ -67,6 +76,10 @@ transfer or register a name.
 - A name is a single label: `[a-z0-9-]{3,63}`, no leading or trailing hyphen.
 - `tokenId = uint256(keccak256(bytes(normalizedLabel)))`.
 - Normalization lowercases ASCII A–Z. Everything else is rejected for now.
+- The registry stores the canonical label and rejects any write whose input is not already
+  canonical, so a caller cannot register a label that normalizes to something else.
+- The registry's minimum label length is configurable by the owner within 3–63. It can only
+  raise the normalization floor, never lower it.
 - Subdomains (`pay.doctor.arabix`) are **not implemented**. The token model leaves room for
   them: a subdomain registry can later key on `keccak256(parentTokenId, label)`.
 - Reserved names (protocol contracts, offensive strings, trademarks) are **not
@@ -81,7 +94,7 @@ different byte sequences can render almost identically (homographs, tatweel, opt
 diacritics, ZWNJ). Shipping Arabic labels without a canonicalization and confusable policy
 would let an attacker register a name that looks like an existing one.
 
-The skeleton therefore rejects non-ASCII input and the roadmap puts Arabic support behind a
+The contracts therefore reject non-ASCII input and the roadmap puts Arabic support behind a
 dedicated design step: UTS-46 style mapping, a single-script rule per label, a confusable
 skeleton check against existing names, and a display policy. See `docs/threat-model.md`
 (T-02, T-03).
@@ -97,30 +110,64 @@ skeleton check against existing names, and a display policy. See `docs/threat-mo
         └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- Registration: label must be available; payment goes to the registry; token minted to the
-  chosen owner; expiry = now + years × 365 days; `MIN_YEARS = 1`, `MAX_YEARS = 10`.
-- Renewal: allowed at any time up to the end of the grace period. Renewing during grace
-  restarts from `now`, not from the stale expiry, so a name cannot be kept alive for free by
-  renewing one second before the grace window closes.
-- Grace: 30 days, hard-coded in the skeleton. During grace the name still resolves and still
-  belongs to the owner; only renewal is allowed.
-- After grace: `available()` returns true and anyone may register. The registry burns the
-  old token and mints a fresh one with a new expiry and a cleared resolver. Reclaiming is
+- Registration: label must be available; the registrar quotes the price, forwards the fee to
+  the treasury, refunds any excess, and the registry mints the token to the chosen owner.
+  `expiry = now + years × 365 days`, `MIN_TERM_YEARS = 1`, `MAX_TERM_YEARS = 10`.
+- Renewal: allowed while active or in grace, by the owner or an ERC-721 approved operator
+  only. Renewing while active extends the stored expiry; renewing during grace restarts from
+  `block.timestamp`, so a name cannot be kept alive for free by renewing at the last second of
+  the window. Third-party gift renewal is not supported in this version.
+- Grace: 30 days by default, owner-configurable up to one year. The name still belongs to the
+  owner and only renewal is allowed.
+- Resolution: **stops at expiry**, not at the end of grace. An expired name resolves to
+  nothing and accepts no record writes even though its owner can still renew it. This is the
+  same rule DNS applies to lapsed registrations, and it keeps a stale target from being served
+  for a month after the name stopped being paid for.
+- After grace: `available()` returns true and anyone may register. The registry burns the old
+  token, clears the resolver records, and mints a fresh token with a new expiry. Reclaiming is
   intentional: names must be able to return to the market, but it means a lapsed name can be
   taken by a bot within one block. The roadmap addresses this with a public expiry calendar
   and a notification service, not by removing reclaimability.
 
-Transfers are plain ERC-721 transfers. Records (resolver, expiry) stay attached to the
-tokenId, so a transfer moves the name and its records together.
+Transfers are plain ERC-721 transfers. Records (resolver pointer, expiry) stay attached to the
+tokenId, so a transfer moves the name and its records together, and the previous owner loses
+record write access immediately because the resolver asks the registry at write time.
+
+### Stale state on re-registration
+
+A reclaimed name must not inherit anything from its previous holder. Three things are cleared
+or made inert:
+
+1. **Per-token approvals.** OpenZeppelin's `_burn` deletes the token approval, so a
+   re-registered name carries no approval from the previous owner.
+2. **Operator approvals.** `setApprovalForAll` is scoped to an account, not a token, so a
+   previous owner's operators hold no rights over the new owner's token.
+3. **Resolver records.** The registry calls `ArabixResolver.clear` on reclaim, and also when a
+   name is repointed away from the canonical resolver, so no orphaned record set can keep
+   answering queries.
 
 ## 5. Contracts
 
 | Contract | Responsibility | Upgradeable |
 | --- | --- | --- |
-| `ArabixRegistry` | ERC-721 ownership, expiry, grace, resolver pointer, treasury sweep | no |
-| `FlatPricing` | annual price by label length | no (replace by pointing `pricing` at a new contract) |
-| Resolver contracts | address / contenthash / text records | no *(not implemented)* |
+| `ArabixNFT` | ERC-721 ownership, registry-gated mint and burn, metadata base URI | no |
+| `ArabixRegistry` | expiry, grace, resolver pointer, availability, authorization answers | no |
+| `ArabixRegistrar` | quote, payment, refund, calls into the registry | no |
+| `ArabixPriceOracle` | per-year price by label length, with per-length overrides | no (replaceable by pointing the registrar at a new oracle) |
+| `ArabixTreasury` | fee custody and owner-gated withdrawal | no |
+| `ArabixResolver` | address, contenthash, text and metadata records | no |
+| `FlatPricing` | alternative static pricing policy (unchanged from the skeleton) | no |
 | `IArabixMarketplace` | listings, escrow-less sale of an approved token | *(interface only)* |
+
+Why six contracts instead of one:
+
+- **One job each.** Ownership, lifecycle, payment, pricing, custody and records have
+  different failure modes and different keys. A single contract holding all six means one
+  bug or one key reaches every part of the product.
+- **Blast radius.** A pricing bug can mis-price registrations but cannot move names or funds.
+  A treasury key can move the accrued balance but cannot mint or transfer a name.
+- **Reviewable surface.** The lifecycle rules live in one contract small enough to audit, and
+  the money path lives in another.
 
 Deliberate decisions:
 
@@ -128,29 +175,37 @@ Deliberate decisions:
   rewrite who owns every name. A small team should not hold that power. If the ownership
   logic ever must change, the migration path is a new registry plus a resolver-level
   redirect, published in advance, not a silent upgrade.
-- **No admin mint.** The owner can change pricing, treasury and the metadata base URI. It
-  cannot mint, burn or transfer a user's name. This is enforced by not writing such a
-  function, and it is checked by tests that assert admin setters are the only owner-gated
-  writes.
-- **Pull-based treasury.** Fees accumulate in the registry and `withdraw()` sweeps to the
-  treasury address. Nothing pays out per registration, so a compromised treasury address
-  costs at most the unwithdrawn balance and is fixed by `setTreasury`.
-- **Ownable2Step.** Ownership transfer needs the new owner to accept, which prevents
-  handing control to a mistyped address.
+- **No admin mint.** The registry owner can set the registrar, the canonical resolver, the
+  grace period and the minimum label length. It cannot mint, burn or transfer a user's name:
+  `create` and `extend` are registrar-only and the registrar has no owner-selecting path.
+- **Push fees, pull withdrawals.** The registrar forwards each fee to the treasury in the same
+  transaction and refunds the excess, so it never holds a balance. The treasury pays out only
+  through owner-gated, reentrancy-guarded withdrawals.
+- **Ownable2Step** on the NFT, registry, registrar, oracle, treasury and resolver. Ownership
+  transfer needs the new owner to accept, which prevents handing control to a mistyped address.
+- **No `receive` on the registry or the registrar**, so stray ETH cannot be stranded in a
+  contract with no withdrawal path.
 
-## 6. Resolver design *(not implemented)*
+## 6. Resolver
 
-One resolver contract per record type, referenced by `record.resolver`:
+One resolver contract holds every record type, referenced by `record.resolver`:
 
 - `addr(bytes32 labelhash) → address` for payments and identity.
-- `contenthash(bytes32 labelhash) → bytes` for IPFS/IPNS websites (multihash, so the
-  gateway can verify content integrity).
-- `text(bytes32 labelhash, string key) → string` for `url`, `email`, `avatar`, and future
-  keys.
+- `contenthash(bytes32 labelhash) → bytes` for IPFS/IPNS websites (multihash, so the gateway
+  can verify content integrity).
+- `text(bytes32 labelhash, string key) → string` for `url`, `email`, `avatar`, and future keys.
+- `metadata(bytes32 labelhash, string key) → string` for custom records outside the standard
+  text keys.
 
-Only the name owner (or an approved operator) may write records; this is enforced by the
-resolver checking `registry.ownerOf(tokenId)` at write time, so a transfer immediately
-removes the seller's write access.
+Rules:
+
+- A write requires `registry.isAuthorizedForName(tokenId, msg.sender)`, which is true only
+  when the name is live and the caller is the owner or an approved operator. A transfer or an
+  expiry removes write access on the next block.
+- A read requires the name to be active, so an expired name returns zero and empty values
+  before any cleanup runs.
+- `clear` is registry-only and deletes the address, the content hash and every tracked text
+  and metadata key. The number of keys per name is capped so cleanup stays bounded.
 
 ## 7. Web2 gateway *(not implemented)*
 
@@ -162,7 +217,8 @@ Request path:
 1. TLS terminates at the gateway with a wildcard certificate for `*.arabix.domains`.
 2. The gateway extracts the label, looks it up in Postgres (indexer cache), and if the row
    is missing or stale, falls back to a direct contract read.
-3. If the name is expired beyond grace, respond `410 Gone` with a renewal notice page.
+3. If the name is expired, respond `410 Gone` with a renewal notice page. Grace is a renewal
+   window, not a serving window.
 4. Otherwise read `contenthash`, verify the multihash, fetch from the configured IPFS
    gateway, and stream the response with a strict CSP, `X-Content-Type-Options: nosniff`,
    HSTS, and no cookies.
@@ -194,7 +250,7 @@ Constraints and risks this design accepts:
 Next.js App Router, `wagmi` + `viem`, Base Sepolia by default. The app builds transactions
 locally and asks the wallet to sign; it holds no key and no server-side secret. Availability
 checks read the registry directly rather than trusting the API, so a desynced indexer
-cannot make a taken name look free.
+cannot make a taken name look free. Writes are sent to the registrar, reads to the registry.
 
 ## 10. Decision log
 
@@ -206,3 +262,7 @@ cannot make a taken name look free.
 | D4 | Fees in ETH, not a stablecoin | one asset, no oracle in the critical path | pricing volatility hurts users |
 | D5 | Own domain + gateway for Web2 | browsers cannot resolve `.arabix` | never (this is inherent) |
 | D6 | Postgres cache, chain is truth | fast reads without trusting the cache | traffic needs a CDN layer |
+| D7 | Resolution stops at expiry, grace only renews | an unpaid name must not keep serving a target | abuse reports say otherwise |
+| D8 | Six contracts, one job each | a pricing or custody bug must not reach ownership | one contract can be proven safe |
+| D9 | Fees go straight to a separate treasury | the registry and the registrar never custody value | treasury needs streaming payouts |
+| D10 | Renewal is owner or approved operator only | an unsolicited renewal is a social-engineering vector | gift renewal is requested and designed |
