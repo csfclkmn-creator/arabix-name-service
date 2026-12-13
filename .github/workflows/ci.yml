@@ -27,6 +27,26 @@ jobs:
       - name: test
         run: forge test -vvv
 
+  resolution:
+    name: resolution (unit + integration)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: build contracts (the integration harness deploys these artifacts)
+        run: cd contracts && forge build
+      - name: unit tests (no chain)
+        run: npm test -w @arabix/resolution
+      - name: integration tests (local anvil, real contracts, in-memory IPFS)
+        run: npm run test:integration -w @arabix/resolution
+
   typescript:
     name: typescript (typecheck)
     runs-on: ubuntu-latest
