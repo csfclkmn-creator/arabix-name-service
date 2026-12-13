@@ -73,6 +73,7 @@ git submodule update --init --recursive
 | TypeScript typecheck | `npm run typecheck` | pass for `@arabix/web`, `@arabix/indexer`, `@arabix/gateway` |
 | Frontend production build | `npm run build -w @arabix/web` | pass (compiles and prerenders `/` and `/_not-found`) |
 | SQL schema | `psql -f db/schema.sql` | not run, no PostgreSQL instance in this environment |
+| CI on GitHub Actions | [`ci` workflow](https://github.com/csfclkmn-creator/arabix-name-service/actions/runs/49051299337) | pass: `contracts (forge)` and `typescript (typecheck)` jobs both succeeded |
 
 Not run, and therefore not claimed: any deployment, any testnet transaction, indexer
 execution against a live chain, gateway request handling, browser rendering of the UI, and
