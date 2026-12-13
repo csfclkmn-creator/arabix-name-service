@@ -2,19 +2,32 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { zeroAddress } from "viem";
 
 import { TxStatus } from "../../components/tx-status";
 import { Price } from "../../components/price";
+import { TokenPrice } from "../../components/token-price";
 import { Alert, Badge, PageHeader, SkeletonRows, Stat } from "../../components/ui";
 import { RequireWallet, useWallet } from "../../components/wallet";
-import { registrarAbi } from "../../lib/abi";
+import { erc20Abi, registrarAbi } from "../../lib/abi";
 import { deployment } from "../../lib/config";
-import { formatDate, formatEth, formatRelative, shortAddress, shortTokenId } from "../../lib/format";
-import { parseInput, useNameStatus, usePrice, useWiring } from "../../lib/hooks";
+import { formatDate, formatEth, formatRelative, formatToken, shortAddress, shortTokenId } from "../../lib/format";
+import {
+  parseInput,
+  useNameStatus,
+  usePrice,
+  useTokenAllowance,
+  useTokenBalance,
+  useTokenPrice,
+  useTokenRail,
+  useWiring,
+} from "../../lib/hooks";
 import { STATE_LABELS, STATE_TONES, isRegistrable, projectedExpiry } from "../../lib/state";
+import { useTwoStepWrite } from "../../lib/two-step";
 import { useWriteFlow } from "../../lib/write";
+
+type Rail = "token" | "eth";
 
 function RegisterView() {
   const params = useSearchParams();
@@ -27,7 +40,18 @@ function RegisterView() {
   const { address, isConnected } = useWallet();
   const status = useNameStatus(input, wiring?.nft ?? null);
   const price = usePrice(input.parsed?.label ?? null, years);
-  const flow = useWriteFlow();
+  const rail = useTokenRail();
+  const tokenPrice = useTokenPrice(input.parsed?.label ?? null, years);
+  const balance = useTokenBalance(rail.data?.token ?? null, address);
+  const allowance = useTokenAllowance(rail.data?.token ?? null, address, rail.data?.treasury ?? null);
+
+  // Two rails, one lifecycle writer. USDC is the default when the deployment has the rail wired.
+  const [selected, setSelected] = useState<Rail | null>(null);
+  const activeRail: Rail = selected ?? (rail.data === null || rail.data === undefined ? "eth" : "token");
+
+  const ethFlow = useWriteFlow();
+  const tokenPayment = useTwoStepWrite();
+  const flow = activeRail === "token" ? tokenPayment.action : ethFlow;
 
   // Ownership is confirmed by reading the NFT again after the receipt, not by trusting the send.
   useEffect(() => {
@@ -45,14 +69,61 @@ function RegisterView() {
   const state = data?.state ?? "unregistered";
   const registrable = data === undefined ? false : isRegistrable(state);
   const resolver = wiring?.resolver ?? zeroAddress;
-  const canSend =
+
+  const tokenAmount = tokenPrice.data?.amount ?? null;
+  const needsApproval =
+    tokenAmount !== null && allowance.data !== undefined && allowance.data < tokenAmount;
+  const tokenReady = rail.data !== null && rail.data !== undefined && tokenAmount !== null;
+
+  const canSendEth =
     isConnected &&
     address !== undefined &&
     deployment !== null &&
     input.parsed !== null &&
     price.data !== undefined &&
     registrable &&
-    !flow.busy;
+    !ethFlow.busy;
+
+  const canSendToken =
+    isConnected &&
+    address !== undefined &&
+    deployment !== null &&
+    input.parsed !== null &&
+    tokenReady &&
+    registrable &&
+    !tokenPayment.busy;
+
+  function payWithToken() {
+    if (deployment === null || address === undefined || input.parsed === null) return;
+    if (rail.data === null || rail.data === undefined || tokenAmount === null) return;
+
+    const approveRequest = needsApproval
+      ? {
+          address: rail.data.token,
+          abi: erc20Abi,
+          functionName: "approve",
+          args: [rail.data.treasury, tokenAmount] as const,
+        }
+      : null;
+
+    void tokenPayment.run(approveRequest, {
+      address: deployment.registrar,
+      abi: registrarAbi,
+      functionName: "registerWithToken",
+      args: [input.parsed.label, address, resolver, BigInt(years), tokenAmount] as const,
+    });
+  }
+
+  function payWithEth() {
+    if (deployment === null || address === undefined || input.parsed === null || price.data === undefined) return;
+    void ethFlow.send({
+      address: deployment.registrar,
+      abi: registrarAbi,
+      functionName: "register",
+      args: [input.parsed.label, address, resolver, BigInt(years)],
+      value: price.data,
+    });
+  }
 
   return (
     <div className="stack" style={{ gap: 24 }}>
@@ -91,22 +162,27 @@ function RegisterView() {
               </Alert>
             ) : (
               <div className="grid-2" style={{ gap: 16 }}>
+                <Stat label="المدة" value={`${years} سنة`} hint={`${years} × 365 يومًا، كما يحسبها العقد`} />
                 <Stat
-                  label="المدة"
-                  value={`${years} سنة`}
-                  hint={`${years} × 365 يومًا، كما يحسبها العقد`}
+                  label="الإجمالي بالـ USDC"
+                  value={
+                    tokenAmount === null || rail.data === null || rail.data === undefined ? (
+                      "—"
+                    ) : (
+                      <TokenPrice amount={tokenAmount} decimals={rail.data.decimals} symbol={rail.data.symbol} />
+                    )
+                  }
+                  hint="registrar.tokenPriceOf(label, years)"
                 />
                 <Stat
-                  label="الإجمالي المطلوب"
+                  label="الإجمالي بالـ ETH"
                   value={price.data === undefined ? "—" : <Price wei={price.data} />}
                   hint="registrar.priceOf(label, years)"
                 />
                 <Stat
                   label="تاريخ الانتهاء المتوقع"
                   value={
-                    data === undefined || price.data === undefined
-                      ? "—"
-                      : formatDate(projectedExpiry(data.now, data.now, BigInt(years)))
+                    data === undefined ? "—" : formatDate(projectedExpiry(data.now, data.now, BigInt(years)))
                   }
                   hint="من وقت السلسلة الحالي"
                 />
@@ -156,9 +232,11 @@ function RegisterView() {
                 <li className="step">
                   <span className="step-num">3</span>
                   <div>
-                    <strong>السعر</strong>
+                    <strong>طريقة الدفع</strong>
                     <p className="small muted">
-                      {price.data === undefined ? "جارٍ قراءة السعر…" : `${formatEth(price.data)} ETH لـ ${years} سنة`}
+                      {activeRail === "token"
+                        ? `USDC على الشبكة، بسعر ${years} سنة من الـ oracle بالدولار.`
+                        : `العملة الأصلية للشبكة بسعر ${years} سنة من الـ oracle.`}
                     </p>
                   </div>
                 </li>
@@ -180,40 +258,134 @@ function RegisterView() {
               </ol>
             </div>
 
-            <RequireWallet>
-              <button
-                type="button"
-                className="btn btn-primary btn-block"
-                disabled={!canSend}
-                onClick={() => {
-                  if (deployment === null || address === undefined || input.parsed === null || price.data === undefined)
-                    return;
-                  void flow.send({
-                    address: deployment.registrar,
-                    abi: registrarAbi,
-                    functionName: "register",
-                    args: [input.parsed.label, address, resolver, BigInt(years)],
-                    value: price.data,
-                  });
-                }}
-              >
-                {flow.busy ? (
-                  "جارٍ التنفيذ…"
-                ) : price.data === undefined ? (
-                  "ادفع وسجّل"
+            {rail.data === null || rail.data === undefined ? (
+              <Alert tone="info" title="الدفع بالـ USDC غير مهيّأ في هذا النشر">
+                عقد التسجيل لم يُضبط على رمز دفع، فالدفع هنا بالعملة الأصلية للشبكة فقط. المسار بالـ USDC
+                يعمل عندما يُضبط <span className="mono">registrar.setTokenRail</span>.
+              </Alert>
+            ) : (
+              <div className="card card-flat stack" style={{ gap: 14 }}>
+                <div className="between">
+                  <h3 style={{ fontSize: "1rem" }}>طريقة الدفع</h3>
+                  <div className="row" style={{ gap: 8 }}>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${activeRail === "token" ? "btn-primary" : ""}`}
+                      onClick={() => setSelected("token")}
+                    >
+                      {rail.data.symbol}
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${activeRail === "eth" ? "btn-primary" : ""}`}
+                      onClick={() => setSelected("eth")}
+                    >
+                      ETH
+                    </button>
+                  </div>
+                </div>
+
+                {activeRail === "token" ? (
+                  <dl className="kv">
+                    <dt>السعر السنوي</dt>
+                    <dd>
+                      {tokenAmount === null ? (
+                        "—"
+                      ) : (
+                        <TokenPrice
+                          amount={tokenAmount / BigInt(years)}
+                          decimals={rail.data.decimals}
+                          symbol={rail.data.symbol}
+                          suffix="سنة"
+                        />
+                      )}
+                    </dd>
+                    <dt>الإجمالي</dt>
+                    <dd>
+                      {tokenAmount === null ? (
+                        "—"
+                      ) : (
+                        <TokenPrice amount={tokenAmount} decimals={rail.data.decimals} symbol={rail.data.symbol} />
+                      )}
+                    </dd>
+                    <dt>رصيد المحفظة</dt>
+                    <dd>
+                      {balance.data === undefined
+                        ? "—"
+                        : `${formatToken(balance.data, rail.data.decimals)} ${rail.data.symbol}`}
+                    </dd>
+                    <dt>التفويض</dt>
+                    <dd>
+                      {allowance.data === undefined
+                        ? "—"
+                        : needsApproval
+                          ? "غير كافٍ — ستوقّع تفويضًا بالمبلغ ثم الدفع"
+                          : "كافٍ للمبلغ المطلوب"}
+                    </dd>
+                    <dt>الخزنة</dt>
+                    <dd className="mono" dir="ltr">
+                      {rail.data.treasury}
+                    </dd>
+                  </dl>
                 ) : (
-                  <>
-                    ادفع{" "}
-                    <span dir="ltr">
-                      {formatEth(price.data)} ETH
-                    </span>{" "}
-                    وسجّل
-                  </>
+                  <p className="small muted">
+                    الدفع بعملة الشبكة الأصلية. أي مبلغ زائد عن السعر يُرد في نفس المعاملة.
+                  </p>
                 )}
-              </button>
+              </div>
+            )}
+
+            <RequireWallet>
+              {activeRail === "token" ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-block"
+                  disabled={!canSendToken}
+                  onClick={payWithToken}
+                >
+                  {tokenPayment.busy ? (
+                    "جارٍ التنفيذ…"
+                  ) : tokenAmount === null || rail.data === null || rail.data === undefined ? (
+                    "ادفع وسجّل"
+                  ) : (
+                    <>
+                      {needsApproval ? "اعتمد ثم " : ""}
+                      ادفع{" "}
+                      <span dir="ltr">
+                        {formatToken(tokenAmount, rail.data.decimals)} {rail.data.symbol}
+                      </span>{" "}
+                      وسجّل
+                    </>
+                  )}
+                </button>
+              ) : (
+                <button type="button" className="btn btn-primary btn-block" disabled={!canSendEth} onClick={payWithEth}>
+                  {ethFlow.busy ? (
+                    "جارٍ التنفيذ…"
+                  ) : price.data === undefined ? (
+                    "ادفع وسجّل"
+                  ) : (
+                    <>
+                      ادفع <span dir="ltr">{formatEth(price.data)} ETH</span> وسجّل
+                    </>
+                  )}
+                </button>
+              )}
             </RequireWallet>
 
-            <TxStatus flow={flow} explorerUrl={deployment?.explorerUrl ?? null} />
+            {activeRail === "token" ? (
+              <div className="stack" style={{ gap: 10 }}>
+                {tokenPayment.prerequisite.phase === "idle" ? null : (
+                  <p className="tiny muted">
+                    الخطوة ١ — تفويض <span className="mono">approve</span> بمبلغ التسجيل فقط:
+                  </p>
+                )}
+                <TxStatus flow={tokenPayment.prerequisite} explorerUrl={deployment?.explorerUrl ?? null} />
+                <TxStatus flow={tokenPayment.action} explorerUrl={deployment?.explorerUrl ?? null} />
+              </div>
+            ) : (
+              <TxStatus flow={ethFlow} explorerUrl={deployment?.explorerUrl ?? null} />
+            )}
 
             {flow.phase === "confirmed" ? (
               <div className="stack" style={{ gap: 12 }}>
@@ -249,11 +421,8 @@ function RegisterView() {
                   <Link className="btn btn-ghost" href="/dashboard">
                     أسماءي
                   </Link>
-                  <Link
-                    className="btn btn-ghost"
-                    href={`/domain/resolver?name=${encodeURIComponent(input.parsed.name)}`}
-                  >
-                    إعداد السجلات
+                  <Link className="btn btn-ghost" href={`/marketplace?name=${encodeURIComponent(input.parsed.name)}`}>
+                    عرضه للبيع
                   </Link>
                 </div>
               </div>
@@ -262,7 +431,7 @@ function RegisterView() {
 
           <p className="tiny muted">
             توكن الاسم: <span className="mono" dir="ltr">{shortTokenId(input.parsed.tokenId)}</span>، وهو labelhash
-            للاسم القياسي. أي دفع زائد عن السعر المطلوب يُرد في نفس المعاملة.
+            للاسم القياسي. {activeRail === "token" ? "الدفع بالـ USDC يسحب المبلغ المطلوب فقط، بعد تفويض صريح بالمبلغ." : "أي دفع زائد عن السعر المطلوب يُرد في نفس المعاملة."}
           </p>
         </>
       )}

@@ -70,3 +70,43 @@ describe("sortActivity", () => {
     expect(sortActivity(items).map((item) => item.id)).toEqual(["b", "a"]);
   });
 });
+
+describe("marketplace and token payment events", () => {
+  it("describes a USDC payment with the token that was paid", () => {
+    const item = describeLog(
+      log("TokenPaymentCollected", {
+        tokenId: 7n,
+        payer: ADDRESS,
+        token: "0x00000000000000000000000000000000000000cc",
+        fee: 30_000000n,
+      }),
+    );
+    expect(item?.kind).toBe("token-payment");
+    expect(item?.detail).toBe("0x00000000000000000000000000000000000000cc");
+  });
+
+  it("describes the listing lifecycle", () => {
+    expect(
+      describeLog(log("Listed", { tokenId: 7n, seller: ADDRESS, token: ADDRESS, price: 1n, expiresAt: 2n }))?.kind,
+    ).toBe("listed");
+    expect(describeLog(log("ListingUpdated", { tokenId: 7n, price: 1n, expiresAt: 2n }))?.kind).toBe("listing-updated");
+    expect(describeLog(log("Delisted", { tokenId: 7n, seller: ADDRESS }))?.kind).toBe("delisted");
+    expect(describeLog(log("ListingPruned", { tokenId: 7n, seller: ADDRESS, reason: 3 }))?.kind).toBe("listing-pruned");
+  });
+
+  it("describes a sale with the buyer", () => {
+    const item = describeLog(
+      log("Sold", {
+        tokenId: 7n,
+        seller: ADDRESS,
+        buyer: "0x00000000000000000000000000000000000000dd",
+        token: ADDRESS,
+        price: 100_000000n,
+        fee: 2_500_000n,
+        sellerProceeds: 97_500_000n,
+      }),
+    );
+    expect(item?.kind).toBe("sold");
+    expect(item?.detail).toBe("0x00000000000000000000000000000000000000dd");
+  });
+});

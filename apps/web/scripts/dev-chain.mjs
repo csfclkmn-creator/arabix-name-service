@@ -4,9 +4,13 @@
  *
  * This is the only way this repository produces a working deployment, and it is deliberately
  * local: a throwaway anvil process with anvil's public development accounts, no funded key, no
- * public network. It deploys the six contracts from the Foundry build artifacts, wires them the
- * way `contracts/script/Deploy.s.sol` does, registers a few names through the real registrar,
- * writes their resolver records, and prints the addresses as a `.env.local` for the web app.
+ * public network. It deploys the contracts from the Foundry build artifacts, wires them the way
+ * `contracts/script/Deploy.s.sol` does, mints a local 6-decimal test token that stands in for
+ * USDC, registers names on both payment rails, lists one of them on the marketplace, writes
+ * resolver records, and prints the addresses as a `.env.local` for the web app.
+ *
+ * The token is `contracts/test/mocks/MockUSDC.sol`: a local fixture with no value. Real USDC
+ * addresses are configuration and are recorded in docs/pricing-and-payments.md.
  *
  * Usage:
  *   node scripts/dev-chain.mjs [--port 8545] [--write-env]
@@ -35,7 +39,7 @@ const OUT_DIR = join(CONTRACTS_DIR, "out");
 
 /** anvil account #0. Public development key, never funded on a real network. */
 const DEPLOYER_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
-/** anvil account #1: the wallet address doctor.arabix points at. */
+/** anvil account #1: the wallet address doctor.arabix points at, and the seller of clinic.arabix. */
 const DOCTOR_WALLET_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 
 const CHAIN_ID = 84532;
@@ -58,12 +62,15 @@ function artifact(name) {
   return { abi: json.abi, bytecode: json.bytecode.object };
 }
 
-async function freePort() {
+/**
+ * The RPC port is fixed by default, not random: the app build inlines `NEXT_PUBLIC_RPC_URL`, so a
+ * port that changes between the build and the run would leave the page pointed at nothing.
+ */
+async function ensurePortFree(port) {
   return await new Promise((resolve, reject) => {
     const server = createServer();
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
+    server.on("error", () => reject(new Error(`port ${port} is already in use; pass --port`)));
+    server.listen(port, "127.0.0.1", () => {
       server.close(() => resolve(port));
     });
   });
@@ -92,7 +99,7 @@ const FIXTURE_SITE = `<!doctype html>
 </html>`;
 
 const args = parseArgs(process.argv.slice(2));
-const port = args.port ?? (await freePort());
+const port = await ensurePortFree(args.port ?? 8545);
 const rpcUrl = `http://127.0.0.1:${port}`;
 
 const anvilLog = join(APP_ROOT, ".dev-chain.log");
@@ -109,6 +116,8 @@ const doctorWallet = privateKeyToAccount(DOCTOR_WALLET_KEY);
 
 const publicClient = createPublicClient({ transport: http(rpcUrl) });
 const wallet = createWalletClient({ account: deployer, transport: http(rpcUrl) });
+/** A second signer for the flows that must not come from the deployer (USDC payer, seller). */
+const doctorClient = createWalletClient({ account: doctorWallet, transport: http(rpcUrl) });
 
 async function waitForChain() {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -139,10 +148,28 @@ async function deploy(name, deployArgs) {
   });
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
   if (receipt.contractAddress === null) throw new Error(`${name} deployment failed`);
-  return { address: getAddress(receipt.contractAddress), abi };
+  const address = getAddress(receipt.contractAddress);
+  process.stdout.write(`deployed ${name} at ${address}\n`);
+  return { address, abi };
+}
+
+async function sendAs(address, abi, functionName, functionArgs) {
+  process.stdout.write(`tx ${functionName} (second signer)\n`);
+  // No explicit nonce here: the second signer has its own nonce sequence, and pinning it to the
+  // deployer's counter would leave a gap that never mines.
+  const hash = await doctorClient.writeContract({
+    address,
+    abi,
+    functionName,
+    args: functionArgs,
+  });
+  const receipt = await publicClient.waitForTransactionReceipt({ hash });
+  if (receipt.status !== "success") throw new Error(`${functionName} reverted`);
+  return receipt;
 }
 
 async function send(address, abi, functionName, functionArgs, account = deployer) {
+  process.stdout.write(`tx ${functionName}\n`);
   const hash = await wallet.writeContract({
     address,
     abi,
@@ -180,10 +207,42 @@ async function main() {
   ]);
   const resolver = await deploy("ArabixResolver", [registry.address, deployer.address]);
 
+  // ERC-20 rail: a local 6-decimal test token, the USD schedule, the token treasury and the
+  // marketplace. Prices are the proposed test tiers: 30 / 15 / 10 / 5 dollars a year.
+  const usdc = await deploy("MockUSDC", []);
+  const usdOracle = await deploy("ArabixUSDPriceOracle", [
+    30_000000n,
+    15_000000n,
+    10_000000n,
+    5_000000n,
+    6,
+    deployer.address,
+  ]);
+  const tokenTreasury = await deploy("ArabixTokenTreasury", [deployer.address]);
+  const marketplace = await deploy("ArabixMarketplace", [
+    nft.address,
+    registry.address,
+    tokenTreasury.address,
+    deployer.address,
+  ]);
+
   // Wiring, exactly as Deploy.s.sol does it.
   await send(nft.address, nft.abi, "setRegistry", [registry.address]);
   await send(registry.address, registry.abi, "setRegistrar", [registrar.address]);
   await send(registry.address, registry.abi, "setResolverContract", [resolver.address]);
+  await send(registrar.address, registrar.abi, "setTokenRail", [
+    usdc.address,
+    usdOracle.address,
+    tokenTreasury.address,
+  ]);
+  await send(tokenTreasury.address, tokenTreasury.abi, "setTokenAllowed", [usdc.address, true]);
+  await send(tokenTreasury.address, tokenTreasury.abi, "setCollector", [registrar.address, true]);
+  await send(tokenTreasury.address, tokenTreasury.abi, "setCollector", [marketplace.address, true]);
+  await send(marketplace.address, marketplace.abi, "setFeeBps", [250]);
+
+  // Test balances for the local token. No value, no public network.
+  await send(usdc.address, usdc.abi, "mint", [deployer.address, 1_000_000000n]);
+  await send(usdc.address, usdc.abi, "mint", [doctorWallet.address, 1_000_000000n]);
 
   const siteCid = await contentCid(FIXTURE_SITE);
 
@@ -211,6 +270,47 @@ async function main() {
   const doctorReceipt = await register("doctor", 1);
   await register("shop", 1);
 
+  // clinic.arabix is registered by the second wallet on the USDC rail, then listed for sale, so
+  // the marketplace page has a real listing to show and a real purchase to make.
+  const clinicPrice = await publicClient.readContract({
+    address: registrar.address,
+    abi: registrar.abi,
+    functionName: "tokenPriceOf",
+    args: ["clinic", 1n],
+  });
+  await sendAs(usdc.address, usdc.abi, "approve", [tokenTreasury.address, clinicPrice[1]]);
+  await sendAs(registrar.address, registrar.abi, "registerWithToken", [
+    "clinic",
+    doctorWallet.address,
+    resolver.address,
+    1n,
+    clinicPrice[1],
+  ]);
+
+  const clinicTokenId = await publicClient.readContract({
+    address: registry.address,
+    abi: registry.abi,
+    functionName: "tokenIdOf",
+    args: ["clinic"],
+  });
+  const clinicExpiry = await publicClient.readContract({
+    address: registry.address,
+    abi: registry.abi,
+    functionName: "record",
+    args: [clinicTokenId],
+  });
+  const listingExpiry = clinicExpiry.expiry < BigInt(Math.floor(Date.now() / 1000) + 30 * 86400)
+    ? clinicExpiry.expiry
+    : BigInt(Math.floor(Date.now() / 1000) + 30 * 86400);
+
+  await sendAs(nft.address, nft.abi, "approve", [marketplace.address, clinicTokenId]);
+  await sendAs(marketplace.address, marketplace.abi, "list", [
+    clinicTokenId,
+    usdc.address,
+    250_000000n,
+    listingExpiry,
+  ]);
+
   // doctor.arabix: wallet address, conventional URL, IPFS content hash, text and metadata.
   const doctorHash = labelhash("doctor");
   const doctorContenthash = toHex(
@@ -230,6 +330,7 @@ async function main() {
     `NEXT_PUBLIC_RPC_URL=${rpcUrl}`,
     `NEXT_PUBLIC_REGISTRY_ADDRESS=${registry.address}`,
     `NEXT_PUBLIC_REGISTRAR_ADDRESS=${registrar.address}`,
+    `NEXT_PUBLIC_MARKETPLACE_ADDRESS=${marketplace.address}`,
     `NEXT_PUBLIC_DEPLOY_BLOCK=${deployBlock}`,
     "",
   ].join("\n");
@@ -247,12 +348,22 @@ async function main() {
     resolver: resolver.address,
     treasury: treasury.address,
     oracle: oracle.address,
+    usdc: usdc.address,
+    usdOracle: usdOracle.address,
+    tokenTreasury: tokenTreasury.address,
+    marketplace: marketplace.address,
     deployBlock: deployBlock.toString(),
     accounts: { deployer: deployer.address, doctorWallet: doctorWallet.address },
     siteCid,
     seeded: {
       doctor: { owner: deployer.address, addressRecord: doctorWallet.address, url: "https://medroute.example/doctor", cid: siteCid },
       shop: { owner: deployer.address, url: "https://shop.example/catalogue" },
+      clinic: {
+        owner: doctorWallet.address,
+        paid: clinicPrice[1].toString(),
+        token: usdc.address,
+        listed: { price: "250000000", expiresAt: listingExpiry.toString(), seller: doctorWallet.address },
+      },
     },
     doctorRegistrationTx: doctorReceipt.transactionHash,
   };

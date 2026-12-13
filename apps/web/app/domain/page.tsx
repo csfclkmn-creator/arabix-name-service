@@ -8,13 +8,23 @@ import { isAddress, zeroAddress, type Address, type Hex } from "viem";
 
 import { ActivityList } from "../../components/activity-list";
 import { Price } from "../../components/price";
+import { TokenPrice } from "../../components/token-price";
 import { TxStatus } from "../../components/tx-status";
 import { Alert, Badge, PageHeader, SkeletonRows, Stat } from "../../components/ui";
 import { useWallet } from "../../components/wallet";
 import { nftAbi, TEXT_RECORD_KEYS } from "../../lib/abi";
 import { deployment } from "../../lib/config";
 import { formatDate, formatRelative, shortAddress, shortTokenId } from "../../lib/format";
-import { parseInput, useActivity, useDomainRecords, useNameStatus, usePrice, useWiring } from "../../lib/hooks";
+import {
+  parseInput,
+  useActivity,
+  useDomainRecords,
+  useListing,
+  useNameStatus,
+  usePrice,
+  useTokenRail,
+  useWiring,
+} from "../../lib/hooks";
 import { STATE_LABELS, STATE_TONES, graceEndsAt } from "../../lib/state";
 import { useWriteFlow } from "../../lib/write";
 
@@ -39,6 +49,9 @@ function DomainView() {
 
   const records = useDomainRecords(labelhash, resolver);
   const price = usePrice(input.parsed?.label ?? null, 1);
+  const listing = useListing(input.parsed?.tokenId ?? null);
+  const rail = useTokenRail();
+  const marketplace = deployment?.marketplace ?? null;
   const tokenIds = useMemo(() => (input.parsed === null ? [] : [input.parsed.tokenId]), [input.parsed]);
   const activity = useActivity({ tokenIds, address });
 
@@ -224,14 +237,69 @@ function DomainView() {
             )}
           </section>
 
+          <section className="card stack" style={{ gap: 16 }} id="marketplace">
+            <div className="between">
+              <h2 style={{ fontSize: "1.1rem" }}>البيع في السوق</h2>
+              <Badge tone="neutral">{rail.data?.symbol ?? "USDC"}</Badge>
+            </div>
+
+            {marketplace === null ? (
+              <Alert tone="info" title="لا يوجد عقد سوق في هذا البناء">
+                اضبط <span className="mono">NEXT_PUBLIC_MARKETPLACE_ADDRESS</span> لعرض حالة البيع. بدون ذلك يبقى
+                النقل المباشر هو الطريق المتاح.
+              </Alert>
+            ) : listing.data === undefined ? (
+              <SkeletonRows rows={2} />
+            ) : !listing.data.listed ? (
+              <p className="small muted">
+                هذا الاسم غير معروض للبيع.{" "}
+                {isOwner ? (
+                  <Link href={`/marketplace?name=${encodeURIComponent(input.parsed.name)}`}>اعرضه للبيع</Link>
+                ) : (
+                  "لا يمكن شراؤه من السوق الآن."
+                )}
+              </p>
+            ) : (
+              <div className="stack" style={{ gap: 10 }}>
+                <dl className="kv">
+                  <dt>السعر</dt>
+                  <dd>
+                    <TokenPrice
+                      amount={listing.data.price}
+                      decimals={rail.data?.decimals ?? 6}
+                      symbol={rail.data?.symbol ?? "USDC"}
+                    />
+                  </dd>
+                  <dt>البائع</dt>
+                  <dd className="mono">{shortAddress(listing.data.seller)}</dd>
+                  <dt>ينتهي العرض</dt>
+                  <dd>{formatDate(listing.data.expiresAt)}</dd>
+                  <dt>قابل للتنفيذ الآن</dt>
+                  <dd>{listing.data.live ? "نعم — الملكية والتفويض والاسم كلها سليمة" : "لا — راجع السوق"}</dd>
+                  <dt>حصة البائع بعد الرسوم</dt>
+                  <dd>
+                    <TokenPrice
+                      amount={listing.data.quote.sellerProceeds}
+                      decimals={rail.data?.decimals ?? 6}
+                      symbol={rail.data?.symbol ?? "USDC"}
+                    />
+                  </dd>
+                </dl>
+                <Link className="btn btn-sm" href={`/marketplace?name=${encodeURIComponent(input.parsed.name)}`}>
+                  {isOwner ? "إدارة العرض في السوق" : "اذهب للسوق للشراء"}
+                </Link>
+              </div>
+            )}
+          </section>
+
           <section className="card stack" style={{ gap: 16 }} id="transfer">
             <div className="between">
               <h2 style={{ fontSize: "1.1rem" }}>نقل الملكية</h2>
               <Badge tone="neutral">ERC-721</Badge>
             </div>
             <p className="small muted">
-              النقل ينقل حق تعديل السجلات فورًا. لا يوجد عقد سوق في هذا المستودع، لذلك التحويل المباشر هو الطريق
-              الحقيقي الوحيد لتغيير المالك اليوم.
+              النقل ينقل حق تعديل السجلات فورًا، ويسقط أي عرض بيع قائم لأن التفويض يُمسح. البيع عبر السوق يمر
+              بنفس النقل، لكنه يدفع الثمن في المعاملة نفسها.
             </p>
 
             {!isOwner ? (

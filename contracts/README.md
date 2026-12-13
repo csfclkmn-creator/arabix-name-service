@@ -10,7 +10,10 @@ src/ArabixNFT.sol             ERC-721 ownership; registry-gated mint and burn
 src/ArabixRegistry.sol        expiry, grace, resolver pointer, authorization answers
 src/ArabixRegistrar.sol       quote, payment, refund; the only writer the registry accepts
 src/ArabixPriceOracle.sol     per-year price by label length, with per-length overrides
-src/ArabixTreasury.sol        fee custody and owner-gated withdrawal
+src/ArabixTreasury.sol        fee custody and owner-gated withdrawal (native currency)
+src/ArabixUSDPriceOracle.sol  annual USD price by label length, in token base units
+src/ArabixTokenTreasury.sol   ERC-20 fee custody with measured deposits and per-token accounting
+src/ArabixMarketplace.sol     non-custodial listings settled in an accepted ERC-20
 src/ArabixResolver.sol        address, contenthash, text and metadata records
 src/FlatPricing.sol           alternative static pricing policy (unchanged skeleton contract)
 src/libraries/NameUtils.sol   normalization + labelhash
@@ -42,6 +45,15 @@ forge fmt --check
   tier prices and per-length overrides.
 - **ArabixTreasury** holds fees. Deposits are open; withdrawals are owner-gated,
   reentrancy-guarded and reject zero amounts, zero addresses and overdrafts.
+- **ArabixUSDPriceOracle** quotes the annual USD schedule (30 / 15 / 10 / 5 dollars per year) in
+  token base units. The owner can change the four tiers or override one exact length. It never
+  moves funds.
+- **ArabixTokenTreasury** holds ERC-20 fees. Deposits are collector-only and credit the measured
+  balance change, so a fee-on-transfer token reverts instead of inflating the books; withdrawals
+  are bounded by the per-token accounting.
+- **ArabixMarketplace** lists names for an accepted ERC-20. Non-custodial: the seller keeps the
+  NFT, the buyer pays the listed price, the fee is frozen at list time, and the listing is deleted
+  before anything moves.
 - **ArabixResolver** stores records and asks the registry on every write whether the caller
   controls a live name. Reads return zero or empty for an expired name.
 
@@ -53,7 +65,11 @@ forge fmt --check
   expiry when it is in the future; restarts from `now` during grace.
 - Resolution: allowed only while `block.timestamp <= expiry`. Grace renews, it does not resolve.
 - Reclaim after grace: burn, clear resolver records, re-mint with a fresh expiry.
-- Registry and registrar hold no balance at any point.
+- Registry and registrar hold no balance at any point, on either payment rail.
+- Token rail: `registerWithToken` / `renewWithToken` pull the exact quoted amount through an
+  explicit allowance, in the same transaction that writes the name.
+- Marketplace: only the owner can list, only a live name can settle, one listing per token, and a
+  sale moves the NFT before paying anyone.
 
 ## What is not implemented
 

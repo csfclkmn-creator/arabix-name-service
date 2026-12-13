@@ -2,10 +2,15 @@
 /**
  * Browser write-path check.
  *
- * Clicks the real buttons in the built app against the local chain: registration (through to
- * the ownership confirmation read), renewal, a resolver record update, and a wallet rejection.
- * The injected provider signs with anvil's unlocked development account, so each click sends a
- * real transaction and waits for a real receipt.
+ * Clicks the real buttons in the built app against the local chain: registration and renewal on
+ * both payment rails (native currency, and USDC through the explicit allowance step), a resolver
+ * record update, the marketplace listing, purchase and cancellation, and a wallet rejection. The
+ * injected provider signs with anvil's unlocked development account, so each click sends a real
+ * transaction and waits for a real receipt.
+ *
+ * The chain seeded by `scripts/dev-chain.mjs` already owns doctor.arabix and shop.arabix (first
+ * account) and clinic.arabix, listed for sale by the second account, so this script never
+ * registers a name the fixture already owns.
  *
  * Local tool: not part of the app bundle, not run in CI.
  */
@@ -87,63 +92,139 @@ async function connect() {
   await page.waitForTimeout(2200);
 }
 
+/** Waits for the newest transaction status block to report a confirmed receipt. */
+async function waitConfirmed(timeout = 40000) {
+  await page.getByText("تم التأكيد على السلسلة").last().waitFor({ timeout });
+}
+
 try {
   await connect();
 
-  // 1. Registration, through the receipt and the ownership re-read.
-  await page.goto(`${base}/register?name=clinic&years=1`, { waitUntil: "domcontentloaded" });
-  await page.waitForTimeout(2600);
-  await page.getByRole("button", { name: /ادفع/ }).click();
-  await page.getByText("تم تأكيد الملكية من عقد الـ NFT").waitFor({ timeout: 30000 });
-  const body = await page.locator("body").innerText();
+  // 1. Registration on the native-currency rail, through to the ownership re-read.
+  await page.goto(`${base}/register?name=harbor.arabix&years=1`, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(2800);
+  await page.getByRole("button", { name: "ETH", exact: true }).first().click();
+  await page.waitForTimeout(400);
+  await page.getByRole("button", { name: /ادفع/ }).first().click();
+  await page.getByText("تم تأكيد الملكية من عقد الـ NFT").waitFor({ timeout: 40000 });
+  const ethBody = await page.locator("body").innerText();
   record(
-    "register clinic.arabix → receipt + ownership confirmed",
-    body.includes("تم تأكيد الملكية من عقد الـ NFT") && body.toLowerCase().includes(chain.accounts.deployer.toLowerCase()),
+    "register harbor.arabix with ETH → receipt + ownership confirmed",
+    ethBody.includes("تم تأكيد الملكية من عقد الـ NFT") &&
+      ethBody.toLowerCase().includes(chain.accounts.deployer.toLowerCase()),
   );
-  await page.screenshot({ path: join(outDir, "w1-registered.png"), fullPage: true });
+  await page.screenshot({ path: join(outDir, "w1-registered-eth.png"), fullPage: true });
 
   // 2. The new name is in the dashboard, read back from the chain.
   await page.goto(`${base}/dashboard`, { waitUntil: "domcontentloaded" });
-  await page.waitForTimeout(3000);
+  await page.waitForTimeout(3200);
   const dashboard = await page.locator("table").first().innerText();
-  record("dashboard lists clinic.arabix", dashboard.includes("clinic.arabix"));
-  await page.screenshot({ path: join(outDir, "w2-dashboard.png"), fullPage: true });
+  record("dashboard lists harbor.arabix", dashboard.includes("harbor.arabix"));
 
   // 3. Renewal extends the stored expiry.
-  await page.goto(`${base}/domain/renew?name=clinic`, { waitUntil: "domcontentloaded" });
-  await page.waitForTimeout(2600);
+  await page.goto(`${base}/domain/renew?name=harbor`, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(2800);
+  await page.getByRole("button", { name: "ETH", exact: true }).first().click();
+  await page.waitForTimeout(400);
   const beforeExpiry = await page.locator("body").innerText();
-  await page.getByRole("button", { name: /جدّد/ }).click();
-  await page.getByText("تم التأكيد على السلسلة").waitFor({ timeout: 30000 });
+  await page.getByRole("button", { name: /جدّد 1 سنة/ }).click();
+  await waitConfirmed();
   await page.waitForTimeout(2600);
   const afterExpiry = await page.locator("body").innerText();
-  const yearBefore = beforeExpiry.match(/20\d\d/g)?.join(",") ?? "";
-  const yearAfter = afterExpiry.match(/20\d\d/g)?.join(",") ?? "";
-  record("renew clinic.arabix → receipt, expiry moved one year", yearBefore !== yearAfter, `${yearBefore} → ${yearAfter}`);
-  await page.screenshot({ path: join(outDir, "w3-renewed.png"), fullPage: true });
+  record(
+    "renew harbor.arabix with ETH → receipt, expiry moved one year",
+    (beforeExpiry.match(/20\d\d/g)?.join(",") ?? "") !== (afterExpiry.match(/20\d\d/g)?.join(",") ?? ""),
+  );
 
   // 4. A resolver record write, then read back from the resolver.
-  await page.goto(`${base}/domain/resolver?name=clinic`, { waitUntil: "domcontentloaded" });
-  await page.waitForTimeout(2600);
+  await page.goto(`${base}/domain/resolver?name=harbor`, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(2800);
   const urlInput = page.locator('input[placeholder="https://example.com"]').first();
-  await urlInput.fill("https://clinic.example/booking");
+  await urlInput.fill("https://harbor.example/booking");
   await page.getByRole("button", { name: "حفظ" }).first().click();
-  await page.getByText("تم التأكيد على السلسلة").first().waitFor({ timeout: 30000 });
+  await waitConfirmed();
   await page.waitForTimeout(2500);
   const saved = await page.locator('input[placeholder="https://example.com"]').first().inputValue();
-  record("resolver setText url → receipt + value read back", saved === "https://clinic.example/booking", saved);
-  await page.screenshot({ path: join(outDir, "w4-record.png"), fullPage: true });
+  record("resolver setText url → receipt + value read back", saved === "https://harbor.example/booking", saved);
 
-  // 5. Wallet rejection is reported as a cancellation, and nothing is written.
-  await page.goto(`${base}/register?name=garden&years=1`, { waitUntil: "domcontentloaded" });
+  // 5. USDC registration: approve the exact amount, pay, then read ownership back.
+  await page.goto(`${base}/register?name=garden.arabix&years=1`, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(2800);
+  const tokenButton = page.getByRole("button", { name: /اعتمد ثم ادفع/ });
+  record("USDC register asks for the allowance first", (await tokenButton.count()) > 0);
+  await tokenButton.first().click();
+  await page.getByText("تم تأكيد الملكية من عقد الـ NFT").waitFor({ timeout: 45000 });
+  const gardenBody = await page.locator("body").innerText();
+  record(
+    "register garden.arabix with USDC → approve + receipt + ownership",
+    gardenBody.includes("تم تأكيد الملكية من عقد الـ NFT") &&
+      gardenBody.toLowerCase().includes(chain.accounts.deployer.toLowerCase()),
+  );
+  await page.screenshot({ path: join(outDir, "w2-registered-usdc.png"), fullPage: true });
+
+  // 6. USDC renewal extends the stored expiry by a year.
+  await page.goto(`${base}/domain/renew?name=garden`, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(2800);
+  const renewBefore = await page.locator("body").innerText();
+  await page.getByRole("button", { name: /جدّد 1 سنة/ }).first().click();
+  await waitConfirmed();
   await page.waitForTimeout(2600);
+  const renewAfter = await page.locator("body").innerText();
+  record(
+    "renew garden.arabix with USDC → receipt, expiry moved",
+    (renewBefore.match(/20\d\d/g)?.join(",") ?? "") !== (renewAfter.match(/20\d\d/g)?.join(",") ?? ""),
+  );
+  await page.screenshot({ path: join(outDir, "w3-renewed-usdc.png"), fullPage: true });
+
+  // 7. Marketplace: buy a listing another wallet created, paying in USDC.
+  await page.goto(`${base}/marketplace`, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(3400);
+  const beforeBuy = await page.locator("body").innerText();
+  record(
+    "marketplace shows the seeded clinic.arabix listing",
+    beforeBuy.includes("clinic.arabix") && beforeBuy.includes("250"),
+  );
+  await page.getByRole("button", { name: "اشترِ" }).first().click();
+  await waitConfirmed();
+  await page.waitForTimeout(3200);
+  await page.goto(`${base}/dashboard`, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(3400);
+  const afterBuy = await page.locator("table").first().innerText();
+  record("buy clinic.arabix → the name is now the buyer's", afterBuy.includes("clinic.arabix"));
+  await page.screenshot({ path: join(outDir, "w4-bought.png"), fullPage: true });
+
+  // 8. List a name for sale, then cancel it.
+  await page.goto(`${base}/marketplace?name=shop.arabix`, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(3400);
+  const priceField = page.locator('input[inputmode="decimal"]').first();
+  await priceField.fill("120");
+  await page.getByRole("button", { name: "اعرض للبيع" }).click();
+  await waitConfirmed();
+  await page.waitForTimeout(3200);
+  const afterList = await page.locator("body").innerText();
+  record(
+    "list shop.arabix at 120 USDC → approval + listing visible",
+    afterList.includes("120") && afterList.includes("shop.arabix"),
+  );
+  await page.screenshot({ path: join(outDir, "w5-listed.png"), fullPage: true });
+
+  await page.getByRole("button", { name: "إلغاء العرض" }).first().click();
+  await waitConfirmed();
+  await page.waitForTimeout(3200);
+  const afterCancel = await page.locator("body").innerText();
+  record("cancel the listing → it leaves the board", !afterCancel.includes("120 USDC"));
+  await page.screenshot({ path: join(outDir, "w6-cancelled.png"), fullPage: true });
+
+  // 9. Wallet rejection is reported as a cancellation, and nothing is written.
+  await page.goto(`${base}/register?name=gallery.arabix&years=1`, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(2800);
   await page.evaluate(() => {
     window.__rejectNext = true;
   });
-  await page.getByRole("button", { name: /ادفع/ }).click();
+  await page.getByRole("button", { name: /ادفع/ }).first().click();
   await page.getByText("أُلغي الطلب من المحفظة").waitFor({ timeout: 20000 });
   record("rejected signature → cancellation message, no write", true);
-  await page.screenshot({ path: join(outDir, "w5-rejected.png"), fullPage: true });
+  await page.screenshot({ path: join(outDir, "w7-rejected.png"), fullPage: true });
 } catch (error) {
   record("flow", false, String(error).slice(0, 300));
   await page.screenshot({ path: join(outDir, "w-failure.png"), fullPage: true });

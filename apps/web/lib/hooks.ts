@@ -22,10 +22,18 @@ import {
 } from "viem";
 
 import {
+  erc20Abi,
+  marketplaceAbi,
+  marketplaceDelisted,
+  marketplaceListed,
+  marketplaceListingPruned,
+  marketplaceListingUpdated,
+  marketplaceSold,
   nftAbi,
   nftTransfer,
   registrarAbi,
   registrarPaymentCollected,
+  registrarTokenPayment,
   registryAbi,
   registryReclaimed,
   registryRegistered,
@@ -515,12 +523,23 @@ export function useActivity({ tokenIds, address }: ActivityQuery) {
         }),
       ]);
 
-      const [payments, transfers, resolverEvents] = await Promise.all([
+      const marketplace = deployment?.marketplace ?? null;
+
+      const [payments, tokenPayments, transfers, resolverEvents] = await Promise.all([
         registrar === undefined
           ? Promise.resolve([])
           : client.getLogs({
               address: registrar,
               event: registrarPaymentCollected,
+              args: { tokenId: tokenIds as bigint[] },
+              fromBlock,
+              toBlock: "latest",
+            }),
+        registrar === undefined
+          ? Promise.resolve([])
+          : client.getLogs({
+              address: registrar,
+              event: registrarTokenPayment,
               args: { tokenId: tokenIds as bigint[] },
               fromBlock,
               toBlock: "latest",
@@ -545,7 +564,57 @@ export function useActivity({ tokenIds, address }: ActivityQuery) {
             }),
       ]);
 
-      const raw = [...registryLogs.flat(), ...payments, ...transfers, ...resolverEvents];
+      const marketplaceLogs =
+        marketplace === null
+          ? []
+          : (
+              await Promise.all([
+                client.getLogs({
+                  address: marketplace,
+                  event: marketplaceListed,
+                  args: { tokenId: tokenIds as bigint[] },
+                  fromBlock,
+                  toBlock: "latest",
+                }),
+                client.getLogs({
+                  address: marketplace,
+                  event: marketplaceListingUpdated,
+                  args: { tokenId: tokenIds as bigint[] },
+                  fromBlock,
+                  toBlock: "latest",
+                }),
+                client.getLogs({
+                  address: marketplace,
+                  event: marketplaceDelisted,
+                  args: { tokenId: tokenIds as bigint[] },
+                  fromBlock,
+                  toBlock: "latest",
+                }),
+                client.getLogs({
+                  address: marketplace,
+                  event: marketplaceListingPruned,
+                  args: { tokenId: tokenIds as bigint[] },
+                  fromBlock,
+                  toBlock: "latest",
+                }),
+                client.getLogs({
+                  address: marketplace,
+                  event: marketplaceSold,
+                  args: { tokenId: tokenIds as bigint[] },
+                  fromBlock,
+                  toBlock: "latest",
+                }),
+              ])
+            ).flat();
+
+      const raw = [
+        ...registryLogs.flat(),
+        ...payments,
+        ...tokenPayments,
+        ...transfers,
+        ...resolverEvents,
+        ...marketplaceLogs,
+      ];
       const items: ActivityItem[] = [];
       for (const log of raw) {
         const described = describeLog({
@@ -628,3 +697,398 @@ export function useCanonicalResolver() {
   const wiring = useWiring();
   return wiring.wiring?.resolver ?? null;
 }
+
+// ---------------------------------------------------------------------------
+// ERC-20 payment rail and marketplace
+// ---------------------------------------------------------------------------
+
+/**
+ * A decoded log with the fields these hooks read. viem's `getLogs` typing collapses to `any` when
+ * the call passes no `args` filter, so the shape is stated here instead of inferred at each call.
+ */
+interface MarketLog<Args> {
+  readonly args: Args;
+  readonly blockNumber: bigint;
+  readonly logIndex: number;
+  readonly transactionHash: Hex;
+}
+
+/** The token rail as the registrar is wired: which token, its scale, and where fees land. */
+export interface TokenRail {
+  readonly token: Address;
+  readonly symbol: string;
+  readonly decimals: number;
+  readonly treasury: Address;
+  readonly priceOracle: Address | null;
+}
+
+/**
+ * Read the ERC-20 rail from the registrar itself. A registrar that was deployed without the rail
+ * answers with the zero address, and the UI then shows the native-currency path only.
+ */
+export function useTokenRail() {
+  const registrar = deployment?.registrar;
+
+  return useClientRead(["token-rail", registrar ?? ZERO], registrar !== undefined, async (client) => {
+    const read = async <T,>(address: Address, abi: readonly unknown[], functionName: string, args: readonly unknown[] = []) => {
+      try {
+        return (await client.readContract({ address, abi, functionName, args } as never)) as T;
+      } catch {
+        return null;
+      }
+    };
+
+    const token = await read<Address>(registrar!, registrarAbi, "paymentToken");
+    const treasury = await read<Address>(registrar!, registrarAbi, "tokenTreasury");
+    const oracle = await read<Address>(registrar!, registrarAbi, "tokenPriceOracle");
+    if (token === null || treasury === null || token === ZERO || treasury === ZERO) return null;
+
+    const [symbol, decimals] = await Promise.all([
+      read<string>(token, erc20Abi, "symbol"),
+      read<number>(token, erc20Abi, "decimals"),
+    ]);
+
+    const rail: TokenRail = {
+      token,
+      symbol: symbol ?? "USDC",
+      decimals: Number(decimals ?? 6),
+      treasury,
+      priceOracle: oracle === null || oracle === ZERO ? null : oracle,
+    };
+    return rail;
+  });
+}
+
+/** Registrar quote for a label and term on the token rail, in the token's base units. */
+export function useTokenPrice(label: string | null, termYears: number) {
+  const registrar = deployment?.registrar;
+  return useClientRead(
+    ["token-price", registrar ?? ZERO, label ?? "none", termYears],
+    label !== null && registrar !== undefined,
+    async (client) => {
+      const [token, amount] = await client.readContract({
+        address: registrar!,
+        abi: registrarAbi,
+        functionName: "tokenPriceOf",
+        args: [label!, BigInt(termYears)],
+      });
+      return { token, amount };
+    },
+  );
+}
+
+export function useTokenBalance(token: Address | null, owner: Address | undefined) {
+  return useClientRead(
+    ["token-balance", token ?? ZERO, owner ?? "none"],
+    token !== null && owner !== undefined,
+    async (client) =>
+      await client.readContract({ address: token!, abi: erc20Abi, functionName: "balanceOf", args: [owner!] }),
+    12_000,
+  );
+}
+
+export function useTokenAllowance(token: Address | null, owner: Address | undefined, spender: Address | null) {
+  return useClientRead(
+    ["token-allowance", token ?? ZERO, owner ?? "none", spender ?? "none"],
+    token !== null && owner !== undefined && spender !== null,
+    async (client) =>
+      await client.readContract({
+        address: token!,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [owner!, spender!],
+      }),
+    12_000,
+  );
+}
+
+/** Marketplace fee policy: what new listings would pay, and the ceiling the contract enforces. */
+export function useMarketplaceFee() {
+  const marketplace = deployment?.marketplace ?? null;
+  return useClientRead(
+    ["marketplace-fee", marketplace ?? ZERO],
+    marketplace !== null,
+    async (client) => {
+      const [feeBps, maxFeeBps] = await Promise.all([
+        client.readContract({ address: marketplace!, abi: marketplaceAbi, functionName: "feeBps" }),
+        client.readContract({ address: marketplace!, abi: marketplaceAbi, functionName: "MAX_FEE_BPS" }),
+      ]);
+      return { feeBps: Number(feeBps), maxFeeBps: Number(maxFeeBps) };
+    },
+  );
+}
+
+export interface ListingRow {
+  readonly tokenId: bigint;
+  readonly label: string;
+  readonly name: string;
+  readonly seller: Address;
+  readonly token: Address;
+  readonly price: bigint;
+  readonly expiresAt: bigint;
+  readonly listedAt: bigint;
+  readonly feeBps: number;
+  readonly live: boolean;
+  readonly nameExpiry: bigint;
+  readonly active: boolean;
+  readonly now: bigint;
+}
+
+/**
+ * Every listing the marketplace has ever emitted, then confirmed against `listingOf`. A token
+ * whose listing was deleted (sold, delisted or pruned) simply has no seller on chain, so it drops
+ * out: the list on screen is what the contract would accept a purchase for, not a log replay.
+ */
+export function useListings() {
+  const marketplace = deployment?.marketplace ?? null;
+  const registry = deployment?.registry;
+
+  return useClientRead(
+    ["listings", marketplace ?? ZERO],
+    marketplace !== null && registry !== undefined,
+    async (client) => {
+      const fromBlock = deployment?.fromBlock ?? 0n;
+      const listed = (await client.getLogs({
+        address: marketplace!,
+        event: marketplaceListed,
+        fromBlock,
+        toBlock: "latest",
+      })) as unknown as MarketLog<{ tokenId: bigint }>[];
+
+      const ids = [...new Set(listed.map((log) => log.args.tokenId))];
+      if (ids.length === 0) return { rows: [] as ListingRow[], now: (await client.getBlock()).timestamp };
+
+      const block = await client.getBlock();
+      const rows = await Promise.all(
+        ids.map(async (tokenId) => {
+          const listing = await client
+            .readContract({ address: marketplace!, abi: marketplaceAbi, functionName: "listingOf", args: [tokenId] })
+            .catch(() => null);
+          if (listing === null || listing.seller === ZERO) return null;
+
+          const [live, label, record, active] = await Promise.all([
+            client
+              .readContract({ address: marketplace!, abi: marketplaceAbi, functionName: "isListingLive", args: [tokenId] })
+              .catch(() => false),
+            client
+              .readContract({ address: registry!, abi: registryAbi, functionName: "labelOf", args: [tokenId] })
+              .catch(() => ""),
+            client
+              .readContract({ address: registry!, abi: registryAbi, functionName: "record", args: [tokenId] })
+              .catch(() => null),
+            client
+              .readContract({ address: registry!, abi: registryAbi, functionName: "isActive", args: [tokenId] })
+              .catch(() => false),
+          ]);
+
+          const row: ListingRow = {
+            tokenId,
+            label,
+            name: label.length === 0 ? `#${tokenId.toString()}` : `${label}.arabix`,
+            seller: listing.seller,
+            token: listing.token,
+            price: listing.price,
+            expiresAt: listing.expiresAt,
+            listedAt: listing.listedAt,
+            feeBps: Number(listing.feeBps),
+            live,
+            nameExpiry: record?.expiry ?? 0n,
+            active,
+            now: block.timestamp,
+          };
+          return row;
+        }),
+      );
+
+      const confirmed = rows.filter((row): row is ListingRow => row !== null);
+      confirmed.sort((a, b) => (a.price === b.price ? 0 : a.price > b.price ? -1 : 1));
+      return { rows: confirmed, now: block.timestamp };
+    },
+    12_000,
+  );
+}
+
+/** One name's listing, for the domain page. */
+export function useListing(tokenId: bigint | null) {
+  const marketplace = deployment?.marketplace ?? null;
+  return useClientRead(
+    ["listing", marketplace ?? ZERO, tokenId?.toString() ?? "none"],
+    marketplace !== null && tokenId !== null,
+    async (client) => {
+      const [listing, live, quote] = await Promise.all([
+        client.readContract({ address: marketplace!, abi: marketplaceAbi, functionName: "listingOf", args: [tokenId!] }),
+        client.readContract({ address: marketplace!, abi: marketplaceAbi, functionName: "isListingLive", args: [tokenId!] }),
+        client.readContract({ address: marketplace!, abi: marketplaceAbi, functionName: "quoteSale", args: [tokenId!] }),
+      ]);
+      const [price, fee, sellerProceeds, feeBps] = quote;
+      return {
+        listed: listing.seller !== ZERO,
+        seller: listing.seller,
+        token: listing.token,
+        price: listing.price,
+        expiresAt: listing.expiresAt,
+        live,
+        quote: { price, fee, sellerProceeds, feeBps: Number(feeBps) },
+      };
+    },
+    10_000,
+  );
+}
+
+export interface SaleRow {
+  readonly tokenId: bigint;
+  readonly label: string;
+  readonly name: string;
+  readonly seller: Address;
+  readonly buyer: Address;
+  readonly price: bigint;
+  readonly fee: bigint;
+  readonly sellerProceeds: bigint;
+  readonly blockNumber: bigint;
+  readonly timestamp: bigint | null;
+}
+
+/** Recent sales, read from `Sold` events. The marketplace keeps no sale history of its own. */
+export function useRecentSales(limit = 5) {
+  const marketplace = deployment?.marketplace ?? null;
+  const registry = deployment?.registry;
+
+  return useClientRead(
+    ["recent-sales", marketplace ?? ZERO, limit],
+    marketplace !== null && registry !== undefined,
+    async (client) => {
+      const fromBlock = deployment?.fromBlock ?? 0n;
+      const logs = (await client.getLogs({
+        address: marketplace!,
+        event: marketplaceSold,
+        fromBlock,
+        toBlock: "latest",
+      })) as unknown as MarketLog<{
+        tokenId: bigint;
+        seller: Address;
+        buyer: Address;
+        price: bigint;
+        fee: bigint;
+        sellerProceeds: bigint;
+      }>[];
+      // A slice is already a copy, so reversing it in place is safe.
+      // oxlint-disable-next-line unicorn/no-array-reverse
+      const recent = logs.slice(-limit).reverse();
+
+      const rows = await Promise.all(
+        recent.map(async (log) => {
+          const label = await client
+            .readContract({ address: registry!, abi: registryAbi, functionName: "labelOf", args: [log.args.tokenId] })
+            .catch(() => "");
+          const block = await client.getBlock({ blockNumber: log.blockNumber }).catch(() => null);
+          const row: SaleRow = {
+            tokenId: log.args.tokenId,
+            label,
+            name: label.length === 0 ? `#${log.args.tokenId.toString()}` : `${label}.arabix`,
+            seller: log.args.seller,
+            buyer: log.args.buyer,
+            price: log.args.price,
+            fee: log.args.fee,
+            sellerProceeds: log.args.sellerProceeds,
+            blockNumber: log.blockNumber,
+            timestamp: block?.timestamp ?? null,
+          };
+          return row;
+        }),
+      );
+
+      return rows;
+    },
+    12_000,
+  );
+}
+
+/** Listing events for one name or for the whole marketplace, newest first. */
+export interface ListingEventRow {
+  readonly id: string;
+  readonly kind: "listed" | "updated" | "delisted" | "sold" | "pruned";
+  readonly tokenId: bigint;
+  readonly label: string;
+  readonly name: string;
+  readonly price: bigint | null;
+  readonly expiresAt: bigint | null;
+  readonly reason: number | null;
+  readonly blockNumber: bigint;
+  readonly timestamp: bigint | null;
+  readonly txHash: Hex;
+}
+
+export function useListingHistory(tokenId: bigint | null = null, limit = 20) {
+  const marketplace = deployment?.marketplace ?? null;
+  const registry = deployment?.registry;
+
+  return useClientRead(
+    ["listing-history", marketplace ?? ZERO, tokenId?.toString() ?? "all", limit],
+    marketplace !== null && registry !== undefined,
+    async (client) => {
+      const fromBlock = deployment?.fromBlock ?? 0n;
+      type ListingLog = MarketLog<{ tokenId: bigint; price?: bigint; expiresAt?: bigint; reason?: number }>;
+
+      const [listed, updated, delisted, pruned, sold] = (await Promise.all([
+        client.getLogs({ address: marketplace!, event: marketplaceListed, fromBlock, toBlock: "latest" }),
+        client.getLogs({ address: marketplace!, event: marketplaceListingUpdated, fromBlock, toBlock: "latest" }),
+        client.getLogs({ address: marketplace!, event: marketplaceDelisted, fromBlock, toBlock: "latest" }),
+        client.getLogs({ address: marketplace!, event: marketplaceListingPruned, fromBlock, toBlock: "latest" }),
+        client.getLogs({ address: marketplace!, event: marketplaceSold, fromBlock, toBlock: "latest" }),
+      ])) as unknown as [ListingLog[], ListingLog[], ListingLog[], ListingLog[], ListingLog[]];
+
+      const raw = [
+        ...listed.map((log) => ({ log, kind: "listed" as const })),
+        ...updated.map((log) => ({ log, kind: "updated" as const })),
+        ...delisted.map((log) => ({ log, kind: "delisted" as const })),
+        ...pruned.map((log) => ({ log, kind: "pruned" as const })),
+        ...sold.map((log) => ({ log, kind: "sold" as const })),
+        // oxlint-disable-next-line unicorn/no-array-sort
+      ].sort((a, b) =>
+        a.log.blockNumber === b.log.blockNumber ? b.log.logIndex - a.log.logIndex : Number(b.log.blockNumber - a.log.blockNumber),
+      );
+
+      const slice = raw.slice(0, limit);
+      const blocks = new Map<bigint, bigint>();
+      await Promise.all(
+        [...new Set(slice.map((item) => item.log.blockNumber))].map(async (number) => {
+          const block = await client.getBlock({ blockNumber: number }).catch(() => null);
+          if (block !== null) blocks.set(number, block.timestamp);
+        }),
+      );
+
+      const labels = new Map<bigint, string>();
+      await Promise.all(
+        [...new Set(slice.map((item) => item.log.args.tokenId))].map(async (id) => {
+          const label = await client
+            .readContract({ address: registry!, abi: registryAbi, functionName: "labelOf", args: [id] })
+            .catch(() => "");
+          labels.set(id, label);
+        }),
+      );
+
+      const rows: ListingEventRow[] = slice.map((item) => {
+        const label = labels.get(item.log.args.tokenId) ?? "";
+        const args = item.log.args;
+        return {
+          id: `${item.log.transactionHash}-${item.log.logIndex}`,
+          kind: item.kind,
+          tokenId: item.log.args.tokenId,
+          label,
+          name: label.length === 0 ? `#${item.log.args.tokenId.toString()}` : `${label}.arabix`,
+          price: typeof args.price === "bigint" ? args.price : null,
+          expiresAt: typeof args.expiresAt === "bigint" ? args.expiresAt : null,
+          reason: typeof args.reason === "number" ? args.reason : null,
+          blockNumber: item.log.blockNumber,
+          timestamp: blocks.get(item.log.blockNumber) ?? null,
+          txHash: item.log.transactionHash,
+        };
+      });
+
+      return rows;
+    },
+    12_000,
+  );
+}
+
+export { registrarTokenPayment };

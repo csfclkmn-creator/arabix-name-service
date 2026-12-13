@@ -19,7 +19,13 @@ export type ActivityKind =
   | "record-updated"
   | "records-cleared"
   | "transferred"
-  | "approval";
+  | "approval"
+  | "token-payment"
+  | "listed"
+  | "delisted"
+  | "sold"
+  | "listing-updated"
+  | "listing-pruned";
 
 export interface ActivityItem {
   readonly id: string;
@@ -45,6 +51,12 @@ export const ACTIVITY_LABELS: Readonly<Record<ActivityKind, string>> = {
   "records-cleared": "مسح السجلات",
   transferred: "نقل ملكية",
   approval: "تفويض",
+  "token-payment": "دفعة USDC",
+  listed: "عرض للبيع",
+  delisted: "إلغاء العرض",
+  sold: "بيع في السوق",
+  "listing-updated": "تحديث العرض",
+  "listing-pruned": "إزالة عرض منتهٍ",
 };
 
 export const ACTIVITY_TONES: Readonly<Record<ActivityKind, "success" | "info" | "warning" | "neutral">> = {
@@ -57,6 +69,12 @@ export const ACTIVITY_TONES: Readonly<Record<ActivityKind, "success" | "info" | 
   "records-cleared": "warning",
   transferred: "info",
   approval: "neutral",
+  "token-payment": "success",
+  listed: "info",
+  delisted: "neutral",
+  sold: "success",
+  "listing-updated": "info",
+  "listing-pruned": "warning",
 };
 
 /** Raw shape this module needs from a decoded log, kept narrow so tests can build one. */
@@ -223,6 +241,60 @@ export function describeLog(log: DecodedLog): ActivityItem | null {
         detail: to,
       };
     }
+    case "TokenPaymentCollected":
+      return {
+        ...base,
+        kind: "token-payment",
+        name: null,
+        tokenId: asBigInt(args["tokenId"]),
+        title: "دفعة بالـ USDC إلى الخزنة",
+        detail: asAddress(args["token"]),
+      };
+    case "Listed":
+      return {
+        ...base,
+        kind: "listed",
+        name: null,
+        tokenId: asBigInt(args["tokenId"]),
+        title: "عُرض الاسم للبيع",
+        detail: null,
+      };
+    case "ListingUpdated":
+      return {
+        ...base,
+        kind: "listing-updated",
+        name: null,
+        tokenId: asBigInt(args["tokenId"]),
+        title: "تحديث سعر العرض",
+        detail: null,
+      };
+    case "Delisted":
+      return {
+        ...base,
+        kind: "delisted",
+        name: null,
+        tokenId: asBigInt(args["tokenId"]),
+        title: "أُلغى عرض البيع",
+        detail: null,
+      };
+    case "ListingPruned":
+      return {
+        ...base,
+        kind: "listing-pruned",
+        name: null,
+        tokenId: asBigInt(args["tokenId"]),
+        title: "أُزيل عرض لم يعد قابلًا للتنفيذ",
+        detail: null,
+      };
+    case "Sold":
+      return {
+        ...base,
+        kind: "sold",
+        name: null,
+        tokenId: asBigInt(args["tokenId"]),
+        title: "بيع الاسم في السوق",
+        detail: asAddress(args["buyer"]),
+      };
     case "Approval":
       return {
         ...base,

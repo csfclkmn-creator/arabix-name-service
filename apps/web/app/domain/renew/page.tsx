@@ -6,16 +6,30 @@ import { Suspense, useState } from "react";
 
 import { TxStatus } from "../../../components/tx-status";
 import { Price } from "../../../components/price";
+import { TokenPrice } from "../../../components/token-price";
 import { Alert, Badge, PageHeader, SkeletonRows, Stat } from "../../../components/ui";
 import { useWallet } from "../../../components/wallet";
-import { registrarAbi } from "../../../lib/abi";
+import { erc20Abi, registrarAbi } from "../../../lib/abi";
 import { deployment } from "../../../lib/config";
-import { formatDate, formatEth, formatRelative } from "../../../lib/format";
-import { parseInput, useAuthorization, useNameStatus, usePrice, useWiring } from "../../../lib/hooks";
+import { formatDate, formatEth, formatRelative, formatToken } from "../../../lib/format";
+import {
+  parseInput,
+  useAuthorization,
+  useNameStatus,
+  usePrice,
+  useTokenAllowance,
+  useTokenBalance,
+  useTokenPrice,
+  useTokenRail,
+  useWiring,
+} from "../../../lib/hooks";
 import { STATE_LABELS, STATE_TONES, graceEndsAt, isRenewable, projectedExpiry } from "../../../lib/state";
+import { useTwoStepWrite } from "../../../lib/two-step";
 import { useWriteFlow } from "../../../lib/write";
 
 const TERMS = [1, 2, 3, 5, 10] as const;
+
+type Rail = "token" | "eth";
 
 function RenewView() {
   const params = useSearchParams();
@@ -29,7 +43,18 @@ function RenewView() {
   const data = status.data?.status;
   const price = usePrice(input.parsed?.label ?? null, years);
   const authorization = useAuthorization(input.parsed?.tokenId ?? null, address);
-  const flow = useWriteFlow();
+
+  const rail = useTokenRail();
+  const tokenPrice = useTokenPrice(input.parsed?.label ?? null, years);
+  const balance = useTokenBalance(rail.data?.token ?? null, address);
+  const allowance = useTokenAllowance(rail.data?.token ?? null, address, rail.data?.treasury ?? null);
+
+  const [selected, setSelected] = useState<Rail | null>(null);
+  const activeRail: Rail = selected ?? (rail.data === null || rail.data === undefined ? "eth" : "token");
+
+  const ethFlow = useWriteFlow();
+  const tokenPayment = useTwoStepWrite();
+  const flow = activeRail === "token" ? tokenPayment.action : ethFlow;
 
   if (input.error !== null || input.parsed === null) {
     return (
@@ -44,8 +69,31 @@ function RenewView() {
 
   const renewable = data === undefined ? false : isRenewable(data.state);
   const operator = authorization.data?.operator === true;
-  const nextExpiry =
-    data === undefined ? null : projectedExpiry(data.expiry, data.now, BigInt(years));
+  const nextExpiry = data === undefined ? null : projectedExpiry(data.expiry, data.now, BigInt(years));
+
+  const tokenAmount = tokenPrice.data?.amount ?? null;
+  const needsApproval = tokenAmount !== null && allowance.data !== undefined && allowance.data < tokenAmount;
+
+  function renewWithToken() {
+    if (deployment === null || input.parsed === null) return;
+    if (rail.data === null || rail.data === undefined || tokenAmount === null) return;
+
+    const approveRequest = needsApproval
+      ? {
+          address: rail.data.token,
+          abi: erc20Abi,
+          functionName: "approve",
+          args: [rail.data.treasury, tokenAmount] as const,
+        }
+      : null;
+
+    void tokenPayment.run(approveRequest, {
+      address: deployment.registrar,
+      abi: registrarAbi,
+      functionName: "renewWithToken",
+      args: [input.parsed.label, BigInt(years), tokenAmount] as const,
+    });
+  }
 
   return (
     <div className="stack" style={{ gap: 24 }}>
@@ -94,13 +142,22 @@ function RenewView() {
                 label="تاريخ الانتهاء بعد التجديد"
                 value={nextExpiry === null ? "—" : formatDate(nextExpiry)}
                 hint={
-                  data.state === "grace"
-                    ? "يُحسب من وقت التجديد لأن الاسم في فترة السماح"
-                    : "يُضاف إلى التاريخ الحالي"
+                  data.state === "grace" ? "يُحسب من وقت التجديد لأن الاسم في فترة السماح" : "يُضاف إلى التاريخ الحالي"
                 }
               />
               <Stat
-                label="السعر"
+                label="السعر بالـ USDC"
+                value={
+                  tokenAmount === null || rail.data === null || rail.data === undefined ? (
+                    "—"
+                  ) : (
+                    <TokenPrice amount={tokenAmount} decimals={rail.data.decimals} symbol={rail.data.symbol} />
+                  )
+                }
+                hint="registrar.tokenPriceOf(label, years)"
+              />
+              <Stat
+                label="السعر بالـ ETH"
                 value={price.data === undefined ? "—" : <Price wei={price.data} />}
                 hint={`${years} × السعر السنوي من الـ oracle`}
               />
@@ -122,8 +179,12 @@ function RenewView() {
                 style={{ gap: 12 }}
                 onSubmit={(event) => {
                   event.preventDefault();
+                  if (activeRail === "token") {
+                    renewWithToken();
+                    return;
+                  }
                   if (deployment === null || price.data === undefined || !renewable) return;
-                  void flow.send({
+                  void ethFlow.send({
                     address: deployment.registrar,
                     abi: registrarAbi,
                     functionName: "renew",
@@ -143,6 +204,32 @@ function RenewView() {
                   </select>
                 </label>
 
+                {rail.data === null || rail.data === undefined ? null : (
+                  <div className="row" style={{ gap: 8 }}>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${activeRail === "token" ? "btn-primary" : ""}`}
+                      onClick={() => setSelected("token")}
+                    >
+                      {rail.data.symbol}
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${activeRail === "eth" ? "btn-primary" : ""}`}
+                      onClick={() => setSelected("eth")}
+                    >
+                      ETH
+                    </button>
+                  </div>
+                )}
+
+                {activeRail === "token" && rail.data !== null && rail.data !== undefined ? (
+                  <p className="small muted">
+                    رصيدك: {balance.data === undefined ? "—" : `${formatToken(balance.data, rail.data.decimals)} ${rail.data.symbol}`} ·
+                    التفويض: {allowance.data === undefined ? "—" : needsApproval ? "غير كافٍ" : "كافٍ"}
+                  </p>
+                ) : null}
+
                 {!operator && address !== undefined ? (
                   <Alert tone="warning" title="المحفظة المربوطة ليست المالك">
                     التجديد متاح للمالك أو للوكيل المعتمد على الـ NFT فقط. العقد يرفض غير ذلك بـ{" "}
@@ -153,11 +240,31 @@ function RenewView() {
                 <button
                   className="btn btn-primary"
                   type="submit"
-                  disabled={flow.busy || price.data === undefined || !renewable || deployment === null}
+                  disabled={
+                    flow.busy ||
+                    !renewable ||
+                    deployment === null ||
+                    (activeRail === "token" ? tokenAmount === null : price.data === undefined)
+                  }
                 >
-                  {flow.busy ? "جارٍ التجديد…" : `جدّد ${years} سنة مقابل ${price.data === undefined ? "—" : formatEth(price.data)} ETH`}
+                  {flow.busy
+                    ? "جارٍ التجديد…"
+                    : activeRail === "token"
+                      ? `جدّد ${years} سنة مقابل ${
+                          tokenAmount === null || rail.data === null || rail.data === undefined
+                            ? "—"
+                            : `${formatToken(tokenAmount, rail.data.decimals)} ${rail.data.symbol}`
+                        }${needsApproval ? " (بعد تفويض المبلغ)" : ""}`
+                      : `جدّد ${years} سنة مقابل ${price.data === undefined ? "—" : formatEth(price.data)} ETH`}
                 </button>
-                <TxStatus flow={flow} explorerUrl={deployment?.explorerUrl ?? null} />
+                {activeRail === "token" ? (
+                  <div className="stack" style={{ gap: 10 }}>
+                    <TxStatus flow={tokenPayment.prerequisite} explorerUrl={deployment?.explorerUrl ?? null} />
+                    <TxStatus flow={tokenPayment.action} explorerUrl={deployment?.explorerUrl ?? null} />
+                  </div>
+                ) : (
+                  <TxStatus flow={ethFlow} explorerUrl={deployment?.explorerUrl ?? null} />
+                )}
               </form>
             )}
           </div>

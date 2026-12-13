@@ -143,9 +143,27 @@ await shot("05-dashboard", "/dashboard", { wait: 3200 });
 await shot("06-domain", "/domain?name=doctor.arabix", { wait: 3200 });
 await shot("07-resolver", "/domain/resolver?name=doctor.arabix", { wait: 2800 });
 await shot("08-renew", "/domain/renew?name=doctor.arabix", { wait: 2400 });
-await shot("09-marketplace", "/marketplace", { wait: 2600 });
+await shot("09-marketplace", "/marketplace", { wait: 3200 });
 await shot("10-activity", "/activity", { wait: 3200 });
 await shot("11-connect", "/connect", { wait: 1800 });
+
+// The USDC rail: the register page defaults to the token when the deployment has it wired, and
+// the allowance is empty, so the button says the approval comes first.
+await shot("11b-register-usdc", "/register?name=garden.arabix&years=1", { wait: 3000 });
+
+// The marketplace with a real seeded listing (clinic.arabix, listed by another wallet).
+await shot("11c-marketplace-listing", "/marketplace", { wait: 3600 });
+
+// The listing form, filled in, before anything is signed.
+await page.goto(`${base}/marketplace?name=shop.arabix`, { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(3200);
+const priceInput = page.locator('input[inputmode="decimal"]').first();
+if (await priceInput.count()) await priceInput.fill("120");
+await page.screenshot({ path: join(outDir, "11d-marketplace-form.png"), fullPage: true });
+process.stdout.write("captured 11d-marketplace-form\n");
+
+// The name page shows the live listing, its price and the seller's share after the fee.
+await shot("11e-domain-listing", "/domain?name=clinic.arabix", { wait: 3600 });
 
 // Mobile viewport.
 const mobile = await browser.newContext({
@@ -161,6 +179,8 @@ for (const [name, url] of [
   ["12-mobile-landing", "/"],
   ["13-mobile-search", "/search?name=doctor.arabix"],
   ["14-mobile-domain", "/domain?name=doctor.arabix"],
+  ["14b-mobile-marketplace", "/marketplace"],
+  ["14c-mobile-register-usdc", "/register?name=garden.arabix&years=1"],
 ]) {
   await mobilePage.goto(`${base}${url}`, { waitUntil: "domcontentloaded" });
   await mobilePage.waitForTimeout(2600);

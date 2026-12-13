@@ -5,8 +5,9 @@
  * app has an explicit "not configured" state rather than a placeholder. Only two addresses are
  * needed from the environment: the rest are discovered from the contracts themselves
  * (`registry.nft()`, `registry.registrar()`, `registry.resolverContract()`,
- * `registrar.treasury()`, `registrar.priceOracle()`), which keeps the wiring honest when a
- * deployment changes.
+ * `registrar.treasury()`, `registrar.priceOracle()`, `registrar.paymentToken()`,
+ * `registrar.tokenTreasury()`), which keeps the wiring honest when a deployment changes. The
+ * marketplace is the one optional address, because nothing on chain points back at it.
  */
 
 import { isAddress, type Address } from "viem";
@@ -14,6 +15,11 @@ import { isAddress, type Address } from "viem";
 export interface Deployment {
   readonly registry: Address;
   readonly registrar: Address;
+  /**
+   * First-party marketplace. Optional: a deployment that has not wired one keeps every listing
+   * surface in its "not configured" state rather than guessing an address.
+   */
+  readonly marketplace: Address | null;
   /** Block the deployment starts at, so log scans do not walk the whole chain. */
   readonly fromBlock: bigint;
   /** Optional explorer for transaction links. Omitted means links are not rendered. */
@@ -44,6 +50,7 @@ export function readDeployment(): Deployment | null {
   return {
     registry,
     registrar,
+    marketplace: address(process.env.NEXT_PUBLIC_MARKETPLACE_ADDRESS),
     fromBlock: blockNumber(process.env.NEXT_PUBLIC_DEPLOY_BLOCK),
     explorerUrl: explorer !== undefined && explorer.trim().length > 0 ? explorer.trim().replace(/\/$/, "") : null,
   };

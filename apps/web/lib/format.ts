@@ -1,6 +1,6 @@
 /** Display formatting. Pure functions, unit-tested in `test/format.test.ts`. */
 
-import { formatEther } from "viem";
+import { formatEther, formatUnits } from "viem";
 
 const AR_LOCALE = "ar-EG";
 
@@ -22,6 +22,31 @@ export function formatEth(wei: bigint, maxFractionDigits = 6): string {
 
 export function formatEthWithUnit(wei: bigint): string {
   return `${formatEth(wei)} ETH`;
+}
+
+/**
+ * A token amount at the token's own scale: 30_000000 with 6 decimals reads "30", never
+ * "30000000". A non-zero amount below the printed precision is shown as "<0.01", so a price
+ * never reads as free.
+ */
+export function formatToken(amount: bigint, decimals: number, maxFractionDigits = 2): string {
+  const raw = formatUnits(amount, decimals);
+  if (!raw.includes(".")) return raw;
+  const [whole, fraction = ""] = raw.split(".");
+  const trimmed = fraction.slice(0, maxFractionDigits).replace(/0+$/, "");
+  if (trimmed.length > 0) return `${whole}.${trimmed}`;
+  if (amount > 0n) return `<0.${"0".repeat(Math.max(0, maxFractionDigits - 1))}1`;
+  return whole ?? "0";
+}
+
+export function formatTokenWithUnit(amount: bigint, decimals: number, symbol: string): string {
+  return `${formatToken(amount, decimals)} ${symbol}`;
+}
+
+/** Basis points as a percentage: 250 → "2.5%", 1000 → "10%", 125 → "1.25%". */
+export function formatBps(bps: number): string {
+  const percent = (bps / 100).toFixed(2).replace(/\.?0+$/, "");
+  return `${percent}%`;
 }
 
 /** Chain timestamps are seconds; `Date` and `Intl` want milliseconds. */
