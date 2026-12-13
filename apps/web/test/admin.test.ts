@@ -307,6 +307,13 @@ describe("the documented powers table", () => {
     }
   });
 
+  it("lists no operator role, because the protocol has none", () => {
+    for (const power of ADMIN_POWERS) {
+      expect(power.fn.toLowerCase()).not.toContain("operator");
+      expect(power.holder).not.toBe("operator");
+    }
+  });
+
   it("grants no delegated role the power to change policy", () => {
     const delegated = ADMIN_POWERS.filter((power) => power.holder !== "owner");
     for (const power of delegated) {

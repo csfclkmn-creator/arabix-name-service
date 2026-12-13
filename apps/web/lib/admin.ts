@@ -375,7 +375,7 @@ export function classifyOperation(
 export interface AdminPower {
   readonly contract: string;
   readonly fn: string;
-  readonly holder: "owner" | "operator" | "treasurer";
+  readonly holder: "owner" | "treasurer";
   readonly bound: string;
   readonly effect: string;
 }
@@ -481,10 +481,10 @@ export const ADMIN_POWERS: readonly AdminPower[] = [
   },
   {
     contract: "ArabixRoles",
-    fn: "grantOperator / revokeOperator / grantTreasurer / revokeTreasurer",
+    fn: "grantTreasurer / revokeTreasurer",
     holder: "owner",
     bound: "٣٢ حاملًا لكل دور كحد أقصى",
-    effect: "من يحمل دورًا مفوَّضًا",
+    effect: "من يستطيع سحب الرسوم من الخزنتين",
   },
 ] as const;
 

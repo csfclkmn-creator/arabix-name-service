@@ -8,7 +8,7 @@ import { adminDeployment } from "../../../lib/admin-config";
 import { useAdminIdentity, useGovernance } from "../../../lib/admin-hooks";
 import { formatDateTime } from "../../../lib/format";
 
-const HOLDER_LABELS = { owner: "المالك (timelock)", operator: "دور المشغّل", treasurer: "دور أمين الخزنة" } as const;
+const HOLDER_LABELS = { owner: "المالك (timelock)", treasurer: "دور أمين الخزنة" } as const;
 
 export default function AdminAccessPage() {
   const { address } = useWallet();
