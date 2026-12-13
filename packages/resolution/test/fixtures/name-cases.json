@@ -1,0 +1,11 @@
+[
+  { "input": "Doctor", "expected": "doctor", "source": "NameUtils.t.sol:testNormalizeLowercases" },
+  { "input": "Med-Route24", "expected": "med-route24", "source": "NameUtils.t.sol:testNormalizeAcceptsInternalHyphenAndDigits" },
+  { "input": "ab", "expected": "NAME_TOO_SHORT", "source": "NameUtils.t.sol:testNormalizeRejectsTooShort" },
+  { "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "expected": "NAME_TOO_LONG", "source": "NameUtils.t.sol:testNormalizeRejectsTooLong" },
+  { "input": "do_ctor", "expected": "INVALID_CHARACTER", "source": "NameUtils.t.sol:testNormalizeRejectsUnderscore" },
+  { "input": "طبيب", "expected": "INVALID_CHARACTER", "source": "NameUtils.t.sol:testNormalizeRejectsNonAscii" },
+  { "input": "", "expected": "EMPTY_NAME", "source": "NameUtils.t.sol:testNormalizeRejectsEmptyLabel" },
+  { "input": "-doctor", "expected": "HYPHEN_AT_EDGE", "source": "NameUtils.t.sol:testNormalizeRejectsLeadingAndTrailingHyphen" },
+  { "input": "doctor-", "expected": "HYPHEN_AT_EDGE", "source": "NameUtils.t.sol:testNormalizeRejectsLeadingAndTrailingHyphen" }
+]
