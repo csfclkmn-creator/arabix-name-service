@@ -18,6 +18,8 @@ import {
   type MarketplaceEvent,
   type PaymentEvent,
 } from "../lib/admin";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 const DAY = 86_400n;
 
@@ -333,5 +335,41 @@ describe("the documented powers table", () => {
   it("states the limits explicitly, including the absence of a seizure path", () => {
     expect(ADMIN_LIMITS.length).toBeGreaterThan(3);
     expect(ADMIN_LIMITS.join(" ")).toContain("تنقل اسمًا خارج محفظة مالكه");
+  });
+});
+
+/**
+ * The powers table is prose the panel renders, and prose drifts. This guard reads the Solidity
+ * sources in this repository and fails when a row names a function that no longer exists on that
+ * contract, which is how a stale `setRoles` row survived the change that removed it.
+ */
+const SOURCE_BY_CONTRACT: Readonly<Record<string, string>> = {
+  ArabixRegistry: "contracts/src/ArabixRegistry.sol",
+  ArabixRegistrar: "contracts/src/ArabixRegistrar.sol",
+  ArabixNFT: "contracts/src/ArabixNFT.sol",
+  ArabixTreasury: "contracts/src/ArabixTreasury.sol",
+  ArabixTokenTreasury: "contracts/src/ArabixTokenTreasury.sol",
+  ArabixPriceOracle: "contracts/src/ArabixPriceOracle.sol",
+  ArabixUSDPriceOracle: "contracts/src/ArabixUSDPriceOracle.sol",
+  ArabixMarketplace: "contracts/src/ArabixMarketplace.sol",
+  ArabixRoles: "contracts/src/ArabixRoles.sol",
+};
+
+function contractSource(contract: string): string {
+  const relative = SOURCE_BY_CONTRACT[contract];
+  expect(relative, `no source is mapped for ${contract}`).toBeDefined();
+  return readFileSync(resolve(process.cwd(), "../..", relative ?? ""), "utf8");
+}
+
+describe("the powers table matches the contracts it documents", () => {
+  it("names only functions that exist in that contract's source", () => {
+    for (const power of ADMIN_POWERS) {
+      const source = contractSource(power.contract);
+      for (const fn of power.fn.split(" / ")) {
+        expect(source.includes(`function ${fn}(`), `${power.contract}.${fn} is documented but absent from the source`).toBe(
+          true,
+        );
+      }
+    }
   });
 });

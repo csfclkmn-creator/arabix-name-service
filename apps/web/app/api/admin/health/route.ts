@@ -177,7 +177,17 @@ export async function POST(request: Request) {
   const valid = await verifyDiagnosticsSignature(parsed);
   if (!valid) return unauthorized("The signature does not match the address it claims.");
 
-  const roles = await readRoles(parsed.address);
+  let roles: RoleAnswers | null;
+  try {
+    roles = await readRoles(parsed.address);
+  } catch {
+    // The role answer comes from the chain. If the RPC cannot answer, this is not a rejection:
+    // the caller proved who they are, and the nonce is not spent, so the request can be retried.
+    return NextResponse.json(
+      { error: "rpc_unavailable", detail: "The role record could not be read from the chain right now." },
+      { status: 503, headers: { "cache-control": "no-store" } },
+    );
+  }
   if (roles === null) return unauthorized("This deployment cannot resolve roles.");
   if (!roles.treasurer && !roles.multisigOwner) {
     return forbidden("That address holds no administrative role and is not a multisig owner.");

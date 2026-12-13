@@ -46,15 +46,16 @@ stays in step with the contracts' gate names.
 | --- | --- | --- | --- | --- |
 | `ArabixRegistry` | `setRegistrar` | owner | address only | who may create, extend and reclaim records |
 | `ArabixRegistry` | `setResolverContract` | owner | address only | which resolver is cleared when a lapsed name is reclaimed |
-| `ArabixRegistry` | `setRoles` | owner | address only | whether delegation is honoured |
 | `ArabixRegistry` | `setGracePeriod` | owner (timelocked) | at most 365 days | how long a lapsed name stays renewable |
 | `ArabixRegistry` | `setMinLabelLength` | owner (timelocked) | 3 to 63 characters | shortest label accepted |
 | `ArabixPriceOracle` | `setTierPrices`, `setLengthPrice` | owner (timelocked) | any wei amount | native price per year |
 | `ArabixUSDPriceOracle` | `setTierPrices`, `setLengthPrice` | owner (timelocked) | any amount in token base units | USDC price per year |
 | `ArabixMarketplace` | `setFeeBps` | owner (timelocked) | at most 1000 bps, and never raises a frozen listing fee | marketplace fee on new listings |
+| `ArabixTreasury` | `setRoles` | owner | address only | whether the treasury role is honoured at all |
 | `ArabixTreasury` | `withdraw`, `withdrawAll` | treasurer | at most the balance held | moves native fees out |
 | `ArabixTokenTreasury` | `withdrawToken` | treasurer | at most the accounted balance per token | moves token fees out |
 | `ArabixTokenTreasury` | `sweep` | treasurer | only the balance above the accounting | recovers uncredited transfers |
+| `ArabixTokenTreasury` | `setRoles` | owner | address only | whether the treasury role is honoured at all |
 | `ArabixTokenTreasury` | `setTokenAllowed`, `setCollector` | owner | address and flag | which tokens are accepted, who may deposit |
 | `ArabixRegistrar` | `setTokenRail`, `setTreasury`, `setPriceOracle` | owner | addresses | where fees go, which oracle quotes |
 | `ArabixNFT` | `setRegistry` | owner | address | who may mint and burn name tokens |

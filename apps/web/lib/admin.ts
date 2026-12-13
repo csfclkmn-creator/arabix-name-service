@@ -397,13 +397,6 @@ export const ADMIN_POWERS: readonly AdminPower[] = [
   },
   {
     contract: "ArabixRegistry",
-    fn: "setRoles",
-    holder: "owner",
-    bound: "عنوان فقط",
-    effect: "هل يُعمل بتفويض الأدوار أصلًا",
-  },
-  {
-    contract: "ArabixRegistry",
     fn: "setGracePeriod",
     holder: "owner",
     bound: "٣٦٥ يومًا كحد أقصى، بعد مهلة الـ timelock",
@@ -439,6 +432,13 @@ export const ADMIN_POWERS: readonly AdminPower[] = [
   },
   {
     contract: "ArabixTreasury",
+    fn: "setRoles",
+    holder: "owner",
+    bound: "عنوان فقط، ولا يمسّ رصيدًا",
+    effect: "هل تُعمل مجموعة الأدوار في هذه الخزنة أصلًا",
+  },
+  {
+    contract: "ArabixTreasury",
     fn: "withdraw / withdrawAll",
     holder: "treasurer",
     bound: "بمقدار الرصيد المحتفظ به فقط",
@@ -457,6 +457,13 @@ export const ADMIN_POWERS: readonly AdminPower[] = [
     holder: "treasurer",
     bound: "الفائض فوق المحاسبة فقط",
     effect: "استعادة تحويلات مباشرة لم تُقيَّد في الدفاتر",
+  },
+  {
+    contract: "ArabixTokenTreasury",
+    fn: "setRoles",
+    holder: "owner",
+    bound: "عنوان فقط، ولا يمسّ رصيدًا",
+    effect: "هل تُعمل مجموعة الأدوار في خزنة الرموز أصلًا",
   },
   {
     contract: "ArabixTokenTreasury",
